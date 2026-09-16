@@ -26,6 +26,25 @@ function writeStickyValue(key, value) {
   }
 }
 
+function readSavedBacktestSettings() {
+  try {
+    const raw = localStorage.getItem(LAST_BACKTEST_SETTINGS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch (err) {
+    return {};
+  }
+}
+
+function writeSavedBacktestSettings(settings) {
+  try {
+    localStorage.setItem(LAST_BACKTEST_SETTINGS_KEY, JSON.stringify(settings || {}));
+  } catch (err) {
+    // Ignore storage failures in restricted environments.
+  }
+}
+
 function readSavedScreenFilters() {
   try {
     const raw = localStorage.getItem(LAST_SCREEN_FILTERS_KEY);

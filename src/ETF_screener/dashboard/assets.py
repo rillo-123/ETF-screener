@@ -22,6 +22,7 @@ DASHBOARD_SCRIPTS = (
     "dashboard/market-data.js",
     "dashboard/progress.js",
     "dashboard/playbook.js",
+    "dashboard/research.js",
     "dashboard/backtest-results.js",
     "dashboard/backtest-race.js",
     "dashboard/backtest-charts.js",

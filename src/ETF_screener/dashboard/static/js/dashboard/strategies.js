@@ -454,6 +454,10 @@ function renderBacktestStrategyChooser(strategies, selectedName = "") {
     return;
   }
   list.innerHTML = "";
+  const savedSelections = readSavedBacktestSettings().selected_strategies;
+  const restoredSelections = !selectedName && Array.isArray(savedSelections)
+    ? new Set(savedSelections.map(String))
+    : null;
   strategies.forEach((strategy) => {
     const label = document.createElement("label");
     label.className = "flex items-center gap-2 border-b border-slate-100 px-3 py-2 last:border-b-0 hover:bg-slate-50";
@@ -462,7 +466,9 @@ function renderBacktestStrategyChooser(strategies, selectedName = "") {
     input.type = "checkbox";
     input.className = "backtest-strategy-checkbox h-4 w-4 rounded border-slate-300 text-indigo-600";
     input.value = strategy;
-    input.checked = Boolean(selectedName && selectedName === strategy);
+    input.checked = selectedName
+      ? selectedName === strategy
+      : Boolean(restoredSelections && restoredSelections.has(String(strategy)));
     input.addEventListener("change", handleBacktestStrategyChooserChange);
 
     const text = document.createElement("span");

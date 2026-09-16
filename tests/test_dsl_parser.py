@@ -38,7 +38,7 @@ def test_parse_strategy_scripts_defaults_missing_exit_to_false():
 def test_supertrend_red_to_green_ema50_crossup_strategy_parses_as_expected():
     from pathlib import Path
 
-    strategy_path = Path("strategies/supertrend_red_to_green_ema50_crossup.dsl")
+    strategy_path = Path("strategies/archive/supertrend_red_to_green_ema50_crossup.dsl")
     content = strategy_path.read_text(encoding="utf-8")
 
     entry_script, exit_script = parse_strategy_scripts(content)
@@ -54,7 +54,9 @@ def test_supertrend_red_to_green_ema50_crossup_strategy_parses_as_expected():
 def test_supertrend_st_crossdown_ema50_slope_turnup_strategy_parses_as_expected():
     from pathlib import Path
 
-    strategy_path = Path("strategies/supertrend_st_crossdown_ema50_slope_turnup.dsl")
+    strategy_path = Path(
+        "strategies/archive/supertrend_st_crossdown_ema50_slope_turnup.dsl"
+    )
     content = strategy_path.read_text(encoding="utf-8")
 
     entry_script, exit_script = parse_strategy_scripts(content)

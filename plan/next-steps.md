@@ -1,5 +1,18 @@
 # Next steps
 
+- Resume by diagnosing the zero-hit live compression screen. Compare the
+  current `volume >= volume_ema(20)` floor with a predeclared softer floor such
+  as `0.75 * volume_ema(20)`, inspect the resulting charts, and do not change
+  further conditions at the same time. The interrupted diagnostic process was
+  stopped cleanly at the user's request.
+- Freeze a genuinely unseen chronological holdout before further tuning the 4
+  active DSLX entry rules. Keep `simple_green` as a broad baseline, and add a
+  date/universe/liquidity-matched baseline so each strategy reports lift on the
+  same opportunities rather than comparing unmatched signal populations.
+- Reconcile the dashboard's lightweight Wilson interval with the research
+  evaluator's dependence-aware three-month block interval, and label historical
+  hit rates clearly rather than calling them calibrated future probabilities.
+
 - Use `./run.ps1 -Tests -Optimization` during the next optimization iteration;
   reserve `-Full` for milestone validation now that it no longer repeats the
   complete unit suite for coverage.

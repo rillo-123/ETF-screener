@@ -104,6 +104,7 @@ class ETFDatabase:
                 st_upper REAL,
                 st_lower REAL,
                 signal INTEGER DEFAULT 0,
+                revision INTEGER NOT NULL DEFAULT 0,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(ticker, date)
             )
@@ -113,6 +114,7 @@ class ETFDatabase:
             "etf_data",
             {
                 "dividends": "REAL DEFAULT 0",
+                "revision": "INTEGER NOT NULL DEFAULT 0",
             },
         )
 
@@ -236,7 +238,14 @@ class ETFDatabase:
                     supertrend = excluded.supertrend,
                     st_upper = excluded.st_upper,
                     st_lower = excluded.st_lower,
-                    signal = excluded.signal
+                    signal = excluded.signal,
+                    revision = etf_data.revision + CASE WHEN
+                        etf_data.open IS NOT excluded.open OR
+                        etf_data.high IS NOT excluded.high OR
+                        etf_data.low IS NOT excluded.low OR
+                        etf_data.close IS NOT excluded.close OR
+                        etf_data.volume IS NOT excluded.volume
+                    THEN 1 ELSE 0 END
                 """,
                 (
                     ticker.upper(),
@@ -316,7 +325,14 @@ class ETFDatabase:
                     supertrend = excluded.supertrend,
                     st_upper = excluded.st_upper,
                     st_lower = excluded.st_lower,
-                    signal = excluded.signal
+                    signal = excluded.signal,
+                    revision = etf_data.revision + CASE WHEN
+                        etf_data.open IS NOT excluded.open OR
+                        etf_data.high IS NOT excluded.high OR
+                        etf_data.low IS NOT excluded.low OR
+                        etf_data.close IS NOT excluded.close OR
+                        etf_data.volume IS NOT excluded.volume
+                    THEN 1 ELSE 0 END
                 """,
                 data_to_insert,
             )
@@ -492,6 +508,22 @@ class ETFDatabase:
             )
             for row in rows
             if (row["latest_date"] if isinstance(row, sqlite3.Row) else row[1])
+        }
+
+    def get_ticker_market_revisions(self) -> dict[str, str]:
+        """Return a per-ticker cache revision that tracks same-date OHLCV edits."""
+        conn = self._get_connection()
+        rows = conn.execute("""
+            SELECT ticker, MAX(date) AS latest_date, MAX(id) AS newest_id,
+                   COUNT(*) AS candles, COALESCE(SUM(revision), 0) AS edits
+            FROM etf_data
+            GROUP BY ticker
+            """).fetchall()
+        return {
+            str(row["ticker"]).upper(): (
+                f"{row['latest_date']}:{row['newest_id']}:{row['candles']}:{row['edits']}"
+            )
+            for row in rows
         }
 
     def get_ticker_data(self, ticker: str, days: int = 60) -> pd.DataFrame:

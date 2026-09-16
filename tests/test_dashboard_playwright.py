@@ -266,8 +266,8 @@ def test_backtest_scatter_excludes_checked_ticker_from_plot_only(page):
 
     assert page.locator("#backtest-table-body tr").count() == 2
     assert page.locator("#backtest-table-body input[type='checkbox']").count() == 2
-    assert page.locator("#backtest-table-body tr").first.locator("td").count() == 11
-    assert page.locator("#backtest-table-body tr").nth(1).locator("td").count() == 11
+    assert page.locator("#backtest-table-body tr").first.locator("td").count() == 14
+    assert page.locator("#backtest-table-body tr").nth(1).locator("td").count() == 14
     assert (
         page.locator("#backtest-table-body tr")
         .first.locator("td")
@@ -840,6 +840,258 @@ def test_live_dashboard_shell_omits_removed_backtest_surface(page):
         assert page.locator("#tab-btn-backtest").count() == 1
         assert page.evaluate("typeof window.runScreen") == "function"
         assert page.evaluate("typeof window.loadChart") == "function"
+        assert page_errors == []
+
+
+def test_sliding_window_research_mode_runs_and_renders_results(page):
+    page_errors = []
+    page.on("pageerror", lambda error: page_errors.append(str(error)))
+    payload = {
+        "summary": {
+            "tickers_scanned": 2,
+            "entry_matches": 7,
+            "entry_cache_hits": 1,
+            "entry_cache_misses": 1,
+            "successful_windows": 1,
+            "failed_windows": 3,
+            "unresolved_windows": 1,
+            "skipped_insufficient_history": 0,
+            "median_days_to_target": 4,
+        },
+        "rows": [
+            {
+                "window_name": "ABC_20260101_20260107",
+                "ticker": "ABC",
+                "outcome": "success",
+                "target_hit": 1,
+                "start_date": "2026-01-01",
+                "window_end_date": "2026-01-07",
+                "target_date": "2026-01-07",
+                "profit_pct": 12.5,
+                "maximum_profit_pct": 12.5,
+                "maximum_drawdown_pct": -1.0,
+                "days_to_target": 4,
+                "rsi_21_point_slope_10": 1.2,
+                "ema_20_slope_pct_10": 0.4,
+                "ema_50_slope_pct_20": 0.2,
+                "ema_200_slope_pct_20": 0.1,
+                "ema_20_reg_slope_pct_20": 0.3,
+                "ema_20_reg_r_squared_20": 0.95,
+                "entry_pullback_date": "2025-12-31",
+                "entry_recovery_pullback_close": 90.0,
+            }
+        ],
+        "entry_columns": [
+            {"column": "entry_pullback_date", "label": "pullback: date"},
+            {
+                "column": "entry_recovery_pullback_close",
+                "label": "recovery: pullback.close",
+            },
+        ],
+        "csv_filename": "sliding_window_research_test.csv",
+        "download_url": (
+            "/api/research/sliding-window/download?"
+            "filename=sliding_window_research_test.csv"
+        ),
+        "parameters": {"entry_strategy": "ha_red_to_green"},
+    }
+    pattern_payload = {
+        "feature_catalog": [
+            {"key": "ema_20_slope_pct_10", "label": "EMA 20 normalized slope · 10d"},
+            {"key": "ema_50_slope_pct_20", "label": "EMA 50 normalized slope · 20d"},
+            {"key": "ema_20_reg_r_squared_20", "label": "EMA 20 fit R² · 20d"},
+        ],
+        "overall": {
+            "labeled_count": 4,
+            "successes": 1,
+            "failures": 3,
+            "hit_rate_pct": 25.0,
+        },
+        "single": {
+            "feature": "ema_20_slope_pct_10",
+            "label": "EMA 20 normalized slope · 10d",
+            "usable_count": 4,
+            "excluded_count": 0,
+            "success_count": 1,
+            "failure_count": 3,
+            "success_median": 0.4,
+            "failure_median": 0.1,
+            "median_difference": 0.3,
+            "histogram_edges": [0.0, 0.2, 0.4],
+            "success_distribution_pct": [0.0, 100.0],
+            "failure_distribution_pct": [66.667, 33.333],
+            "quantile_bins": [
+                {
+                    "index": 0,
+                    "minimum": 0.0,
+                    "maximum": 0.2,
+                    "label": "0.000 to 0.200",
+                    "successes": 0,
+                    "failures": 2,
+                    "count": 2,
+                    "hit_rate_pct": 0.0,
+                },
+                {
+                    "index": 1,
+                    "minimum": 0.2,
+                    "maximum": 0.4,
+                    "label": "0.200 to 0.400",
+                    "successes": 1,
+                    "failures": 1,
+                    "count": 2,
+                    "hit_rate_pct": 50.0,
+                },
+            ],
+        },
+        "heatmap": {
+            "x_feature": "ema_20_slope_pct_10",
+            "x_label": "EMA 20 normalized slope · 10d",
+            "y_feature": "ema_20_reg_r_squared_20",
+            "y_label": "EMA 20 fit R² · 20d",
+            "usable_count": 4,
+            "excluded_count": 0,
+            "minimum_cell_count": 2,
+            "x_bins": [
+                {"index": 0, "minimum": 0.0, "maximum": 0.4, "label": "0.000 to 0.400"}
+            ],
+            "y_bins": [
+                {"index": 0, "minimum": 0.5, "maximum": 0.9, "label": "0.500 to 0.900"}
+            ],
+            "cells": [
+                {
+                    "x_index": 0,
+                    "y_index": 0,
+                    "successes": 1,
+                    "failures": 3,
+                    "count": 4,
+                    "observed_hit_rate_pct": 25.0,
+                    "hit_rate_pct": 25.0,
+                }
+            ],
+        },
+    }
+    pattern_urls = []
+    research_urls = []
+
+    with _run_dashboard_server() as base_url:
+
+        def handle_api(route):
+            url = route.request.url
+            if "/api/research/sliding-window/patterns?" in url:
+                pattern_urls.append(url)
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(pattern_payload),
+                )
+            elif "/api/research/sliding-window?" in url:
+                research_urls.append(url)
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(payload),
+                )
+            elif "/api/dslx-strategies" in url:
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body='["ha_red_to_green"]',
+                )
+            elif "/api/market-status" in url:
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body='{"is_stale":false,"latest_market_date":"2026-09-14"}',
+                )
+            else:
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body='{"items":[]}',
+                )
+
+        page.route("**/api/**", handle_api)
+        page.goto(f"{base_url}/", wait_until="domcontentloaded")
+        page.wait_for_function("() => !!window.dashboardReadyPromise")
+        page.evaluate("() => window.dashboardReadyPromise")
+        page.evaluate("""
+          () => {
+            window.__researchPlots = [];
+            window.Plotly = {
+              newPlot: (target, data, layout) => {
+                window.__researchPlots.push({ target, data, layout });
+                return Promise.resolve();
+              },
+              purge: () => {},
+            };
+          }
+        """)
+        page.locator("#scan-source-nasdaq").click()
+        page.locator("#tab-btn-backtest").click()
+        page.locator("#bt-mode-research").click()
+
+        assert page.locator("#research-actions").is_visible()
+        assert not page.locator("#backtest-strategy-panel").is_visible()
+        page.locator("#research-entry-strategy").select_option("ha_red_to_green")
+        assert page.locator("#research-entry-candle").count() == 0
+        assert (
+            "complete DSLX entrystruct"
+            in page.locator("#target-experiment-description").inner_text()
+        )
+        page.locator("#research-run-btn").click()
+        page.wait_for_function(
+            "() => document.querySelector('#research-content')?.dataset.hasResults === '1'"
+        )
+
+        assert page.locator("#research-success-count").inner_text() == "1"
+        assert page.locator("#research-window-count").inner_text() == "4"
+        assert page.locator("#research-hit-rate").inner_text() == "25.00%"
+        assert page.locator("#research-success-failure").inner_text() == "33.33%"
+        assert page.locator("#research-ticker-count").inner_text() == "2 / 2"
+        assert (
+            page.locator("#research-entry-source").inner_text()
+            == "ha_red_to_green.dslx"
+        )
+        assert (
+            page.locator("#research-entry-count").inner_text()
+            == "7 entrystruct matches"
+        )
+        assert (
+            page.locator("#research-entry-cache-count").inner_text() == "1 hit / 1 miss"
+        )
+        assert any("entry_strategy=ha_red_to_green" in url for url in research_urls)
+        assert all("entry_candle=" not in url for url in research_urls)
+        assert page.locator("#research-table-body").get_by_text("ABC").count() >= 1
+        assert (
+            page.locator("#research-table-head")
+            .get_by_text("recovery: pullback.close")
+            .count()
+            == 1
+        )
+        assert (
+            page.locator("#research-table-body").get_by_text("2025-12-31").count() == 1
+        )
+        assert page.locator("#research-table-body").get_by_text("90.000").count() == 1
+        assert page.locator("#research-download-btn").is_visible()
+        page.wait_for_function("() => window.__researchPlots.length >= 3")
+        assert page.locator("#research-pattern-success-median").inner_text() == "0.400"
+        assert (
+            "4 of 4 resolved windows usable"
+            in page.locator("#research-pattern-status").inner_text()
+        )
+        assert set(
+            page.evaluate(
+                "() => window.__researchPlots.slice(0, 3).map(plot => plot.target)"
+            )
+        ) == {
+            "research-pattern-distribution",
+            "research-pattern-binned",
+            "research-pattern-heatmap",
+        }
+        page.locator("#research-pattern-bins").fill("6")
+        page.locator("#research-pattern-bins").dispatch_event("change")
+        page.wait_for_function("() => window.__researchPlots.length >= 6")
+        assert any("bins=6" in url for url in pattern_urls)
         assert page_errors == []
 
 

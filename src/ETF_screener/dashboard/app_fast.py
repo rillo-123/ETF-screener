@@ -16,6 +16,7 @@ from collections import OrderedDict, deque
 from functools import lru_cache
 from datetime import date, datetime, timezone
 from io import StringIO
+import numpy as np
 import pandas as pd
 import yfinance as yf
 from typing import Any, Optional
@@ -23,7 +24,7 @@ from pathlib import Path
 from threading import Event, Lock
 
 from fastapi import FastAPI, Request, HTTPException
-from fastapi.responses import HTMLResponse, Response, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -32,6 +33,7 @@ from ETF_screener.dashboard.assets import dashboard_script_urls
 from ETF_screener.database import ETFDatabase
 from ETF_screener.dslx import (
     DSLXError,
+    DSLXInterpreter,
     DSLXProgramInterpreter,
     backtest_signals as dslx_backtest_signals,
     parse_program,
@@ -80,6 +82,14 @@ from ETF_screener.screener_controls import (
     normalize_screen_filters,
     screen_with_controls,
 )
+from ETF_screener.sliding_window_research import (
+    PREPARED_FRAME_CACHE,
+    RESEARCH_COLUMNS,
+    analyze_ticker_windows,
+    build_research_pattern_analysis,
+    calculate_research_rates,
+    prepare_research_frame,
+)
 from ETF_screener.scripts.churn_strategies import (
     evaluate_strategies,
     find_recent_entry_days,
@@ -117,7 +127,15 @@ LEGACY_ETFS_METADATA_PATH = Path("config") / "etfs.json"
 BLACKLIST_PATH = Path("config") / "blacklist.json"
 SCREEN_EXPORTS_DIR = Path("data") / "exports"
 BACKTEST_EXPORTS_DIR = Path("data") / "backtests"
+RESEARCH_EXPORTS_DIR = Path("data") / "research"
 BACKTEST_METRICS = [
+    {
+        "key": "target_hit_rate_pct",
+        "label": "Target Probability (%)",
+        "kind": "percent",
+    },
+    {"key": "target_speed_score_pct", "label": "Target Speed Score", "kind": "score"},
+    {"key": "target_days_to_hit", "label": "Days to Target", "kind": "days"},
     {"key": "quality_score", "label": "Quality Score", "kind": "score"},
     {"key": "return_pct", "label": "Return (%)", "kind": "percent"},
     {"key": "win_rate_pct", "label": "Win Rate (%)", "kind": "percent"},
@@ -731,18 +749,16 @@ DSLX_STRATEGY_DIRECTORY = Path(__file__).resolve().parents[3] / "strategies" / "
 
 
 def get_strategies():
-    """Load all .dsl strategies from the strategies directory."""
-    strategies = []
-    strat_dir = Path("strategies")
-    if strat_dir.exists():
-        for dsl_file in strat_dir.glob("*.dsl"):
-            strategies.append(dsl_file.stem)
-    return sorted(strategies)
+    """Load the active DSLX strategy catalogue."""
+    return get_dslx_strategies()
 
 
 def load_strategy_content(name):
-    """Load the content of a strategy file."""
-    strat_path = Path("strategies") / f"{name}.dsl"
+    """Load the content of an active DSLX strategy file."""
+    safe_name = str(name or "").removesuffix(".dslx").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", safe_name):
+        return ""
+    strat_path = DSLX_STRATEGY_DIRECTORY / f"{safe_name}.dslx"
     if strat_path.exists():
         return strat_path.read_text(encoding="utf-8")
     return ""
@@ -754,6 +770,19 @@ def _dslx_strategy_path(name: str) -> Path:
     if not re.fullmatch(r"[A-Za-z0-9_-]+", safe_name):
         raise HTTPException(status_code=400, detail="Invalid DSLX strategy name")
     return DSLX_STRATEGY_DIRECTORY / f"{safe_name}.dslx"
+
+
+def _research_entry_interpreter(name: str) -> DSLXInterpreter:
+    """Load one active saved program as a historical entry evaluator."""
+    path = _dslx_strategy_path(name)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="DSLX entry strategy not found")
+    try:
+        return DSLXInterpreter.from_program(path.read_text(encoding="utf-8"))
+    except DSLXError as exc:
+        raise HTTPException(
+            status_code=422, detail=f"Invalid DSLX entry strategy: {exc}"
+        ) from exc
 
 
 def get_dslx_strategies() -> list[str]:
@@ -806,6 +835,19 @@ def _backtest_row_from_series(row: pd.Series) -> dict[str, object]:
         ),
         "target_entries": int(_finite_number(row.get("Target Entries"), 0.0)),
         "target_hits": int(_finite_number(row.get("Target Hits"), 0.0)),
+        "target_speed_score_pct": round(
+            _finite_number(row.get("Target Speed Score (%)")), 2
+        ),
+        "target_days_to_hit": round(
+            _finite_number(row.get("Target Days To Hit"), 0.0), 2
+        ),
+        "target_exit_return_pct": round(
+            _finite_number(row.get("Target Exit Return (%)")), 2
+        ),
+        "target_signal_count": int(_finite_number(row.get("Target Signal Count"), 0.0)),
+        "target_unresolved_entries": int(
+            _finite_number(row.get("Target Unresolved Entries"), 0.0)
+        ),
     }
 
 
@@ -886,6 +928,115 @@ def _trade_count_for_summary(df: pd.DataFrame) -> int:
     trade_rows = df.loc[trade_mask].copy()
     trades = pd.to_numeric(trade_rows["Trades"], errors="coerce").fillna(0)
     return int(max(0, round(float(trades.sum()))))
+
+
+def _target_quality_summary(
+    df: pd.DataFrame,
+    *,
+    target_return_pct: float | None = None,
+    target_horizon_days: int | None = None,
+) -> dict[str, object]:
+    """Aggregate overlapping trigger-window outcomes with a Wilson interval."""
+
+    def numeric_column(name: str) -> pd.Series:
+        if df is None or df.empty or name not in df.columns:
+            return pd.Series(dtype=float)
+        return pd.to_numeric(df[name], errors="coerce").fillna(0.0)
+
+    def flattened_numeric_values(name: str) -> list[float]:
+        if df is None or df.empty or name not in df.columns:
+            return []
+        values: list[float] = []
+        for item in df[name]:
+            candidates = (
+                list(item)
+                if isinstance(item, (list, tuple, np.ndarray, pd.Series))
+                else []
+            )
+            for candidate in candidates:
+                value = _finite_number(candidate, math.nan)
+                if math.isfinite(value):
+                    values.append(value)
+        return values
+
+    entry_values = numeric_column("Target Entries")
+    entries = int(entry_values.sum())
+    hits = int(numeric_column("Target Hits").sum())
+    unresolved = int(numeric_column("Target Unresolved Entries").sum())
+    signal_count = int(numeric_column("Target Signal Count").sum())
+    speed_values = numeric_column("Target Speed Score (%)")
+    speed_total = float((speed_values * entry_values).sum())
+    exact_hit_days = flattened_numeric_values("Target Hit Days")
+    hit_days = pd.Series(exact_hit_days, dtype=float)
+    if hit_days.empty:
+        hit_days = numeric_column("Target Days To Hit")
+        hit_days = hit_days[hit_days > 0]
+    exact_returns = flattened_numeric_values("Target Exit Returns (%)")
+    completed_returns = pd.Series(exact_returns, dtype=float)
+    if completed_returns.empty:
+        completed_returns = numeric_column("Target Exit Return (%)")
+        if not completed_returns.empty and not entry_values.empty:
+            completed_returns = completed_returns.loc[entry_values > 0]
+
+    hit_rate = (hits * 100.0 / entries) if entries else None
+    speed_score = (speed_total / entries) if entries else None
+    median_days = float(hit_days.median()) if not hit_days.empty else None
+    avg_exit_return = (
+        float(completed_returns.mean())
+        if entries and not completed_returns.empty
+        else None
+    )
+
+    confidence_low = None
+    confidence_high = None
+    if entries:
+        z = 1.96
+        probability = hits / entries
+        denominator = 1.0 + (z * z / entries)
+        center = (probability + (z * z / (2.0 * entries))) / denominator
+        margin = (
+            z
+            * math.sqrt(
+                (probability * (1.0 - probability) / entries)
+                + (z * z / (4.0 * entries * entries))
+            )
+            / denominator
+        )
+        confidence_low = max(0.0, (center - margin) * 100.0)
+        confidence_high = min(100.0, (center + margin) * 100.0)
+
+    return {
+        "target_hit_rate_pct": round(hit_rate, 2) if hit_rate is not None else None,
+        "target_speed_score_pct": (
+            round(speed_score, 2) if speed_score is not None else None
+        ),
+        "target_median_days": (
+            round(median_days, 2) if median_days is not None else None
+        ),
+        "target_confidence_low_pct": (
+            round(confidence_low, 2) if confidence_low is not None else None
+        ),
+        "target_confidence_high_pct": (
+            round(confidence_high, 2) if confidence_high is not None else None
+        ),
+        "target_avg_exit_return_pct": (
+            round(avg_exit_return, 2) if avg_exit_return is not None else None
+        ),
+        "target_entries": entries,
+        "target_hits": hits,
+        "target_unresolved_entries": unresolved,
+        "target_signal_count": signal_count,
+        "target_ticker_count": (
+            int(df.loc[entry_values > 0, "Ticker"].nunique())
+            if "Ticker" in df.columns and not entry_values.empty
+            else 0
+        ),
+        "target_return_pct": target_return_pct,
+        "target_horizon_days": target_horizon_days,
+        "target_one_trade_per_ticker": False,
+        "target_overlapping_windows": True,
+        "target_entry_timing": "next_open",
+    }
 
 
 def _backtest_strategy_summary_from_frame(
@@ -988,6 +1139,7 @@ def _backtest_strategy_summary_from_frame(
             best_ticker = str(trade_rows.loc[best_idx, "Ticker"])
 
     normalized_profile = _normalize_structure_profile(structure_profile)
+    target_quality = _target_quality_summary(df)
 
     return {
         "strategy": strategy_name,
@@ -1017,6 +1169,7 @@ def _backtest_strategy_summary_from_frame(
         "profit_factor": round(avg_profit_factor, 2),
         "max_dd_pct": round(avg_max_dd, 2),
         "speed_score": round(avg_quality, 2),
+        **target_quality,
         "structure_score": normalized_profile["structure_score"],
         "structure_axes": normalized_profile["structure_axes"],
         "structure_tags": normalized_profile["structure_tags"],
@@ -1459,6 +1612,19 @@ def _screen_exports_dir() -> Path:
 def _backtest_exports_dir() -> Path:
     BACKTEST_EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
     return BACKTEST_EXPORTS_DIR
+
+
+def _research_exports_dir() -> Path:
+    RESEARCH_EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    return RESEARCH_EXPORTS_DIR
+
+
+def _write_sliding_window_research_csv(df: pd.DataFrame) -> Path:
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    csv_path = _research_exports_dir() / f"sliding_window_research_{timestamp}.csv"
+    frame = df.copy() if df is not None else pd.DataFrame(columns=RESEARCH_COLUMNS)
+    frame.to_csv(csv_path, index=False, float_format="%.8f")
+    return csv_path
 
 
 def _build_backtest_export_frame(df: pd.DataFrame) -> pd.DataFrame:
@@ -3353,7 +3519,7 @@ async def playbook(
 
 @app.post("/api/strategy/save")
 async def save_strategy(request: Request):
-    """Save a strategy to the strategies directory."""
+    """Save a strategy to the active DSLX directory."""
     data = await request.json()
     name = data.get("name")
     content = data.get("content")
@@ -3366,7 +3532,14 @@ async def save_strategy(request: Request):
     if not name:
         raise HTTPException(status_code=400, detail="Invalid strategy name")
 
-    strat_path = Path("strategies") / f"{name}.dsl"
+    try:
+        parse_program(str(content))
+    except DSLXError as exc:
+        raise HTTPException(
+            status_code=422, detail=f"Invalid DSLX strategy: {exc}"
+        ) from exc
+
+    strat_path = DSLX_STRATEGY_DIRECTORY / f"{name}.dslx"
     try:
         strat_path.parent.mkdir(parents=True, exist_ok=True)
         strat_path.write_text(content, encoding="utf-8")
@@ -4529,6 +4702,416 @@ async def export_screen_results_to_google_drive(request: Request):
     }
 
 
+def _execute_sliding_window_research(
+    *,
+    scan_scope: str | None,
+    ticker_list: str | None,
+    target_return_pct: float,
+    max_window_days: int,
+    history_years: int | None,
+    entry_strategy: str | None = None,
+    entry_interpreter: DSLXInterpreter | None = None,
+) -> dict[str, object]:
+    """Run bounded batches so progress and memory use follow the ticker universe."""
+    db = get_db()
+    try:
+        if entry_strategy and entry_interpreter is None:
+            content = load_strategy_content(entry_strategy)
+            if not content:
+                raise ValueError("Selected DSLX entry strategy is unavailable")
+            entry_interpreter = DSLXInterpreter.from_program(content)
+        _set_job_progress(
+            "sliding-window-research",
+            "resolving-universe",
+            pct=1.0,
+            label="Sliding-window research",
+            detail="Resolving ticker universe...",
+            active=True,
+            payload={"phase_pct": 10.0},
+        )
+        tickers = _resolve_shortlist_universe(
+            db=db,
+            scan_scope=scan_scope,
+            ticker_list=ticker_list,
+        )
+        if not tickers:
+            raise ValueError("The selected universe contains no eligible tickers")
+
+        result_frames: list[pd.DataFrame] = []
+        summary: dict[str, int | float] = {
+            "entry_matches": 0,
+            "entry_cache_hits": 0,
+            "entry_cache_misses": 0,
+            "tickers_missing_entry_data": 0,
+            "tickers_scanned": 0,
+            "tickers_with_data": 0,
+            "successful_windows": 0,
+            "failed_windows": 0,
+            "unresolved_windows": 0,
+            "skipped_insufficient_history": 0,
+            "median_days_to_target": 0.0,
+            "cache_hits": 0,
+            "cache_misses": 0,
+        }
+        total_tickers = len(tickers)
+        completed_tickers = 0
+        batch_size = 50
+        latest_market_date = _latest_market_date_for(db) or "unknown"
+        latest_dates_getter = getattr(db, "get_ticker_market_revisions", None)
+        if not callable(latest_dates_getter):
+            latest_dates_getter = getattr(db, "get_ticker_latest_dates", None)
+        try:
+            ticker_revisions = (
+                latest_dates_getter() if callable(latest_dates_getter) else {}
+            )
+        except Exception:
+            ticker_revisions = {}
+
+        def progress_payload(
+            counters: dict[str, int | float], *, phase_pct: float
+        ) -> dict[str, object]:
+            rates = calculate_research_rates(
+                int(counters["successful_windows"]),
+                int(counters["failed_windows"]),
+            )
+            return {
+                "completed": completed_tickers,
+                "total": total_tickers,
+                "entry_strategy": entry_strategy,
+                "tickers_completed": completed_tickers,
+                "successful_windows": int(counters["successful_windows"]),
+                "entry_matches": int(counters["entry_matches"]),
+                "entry_cache_hits": int(counters["entry_cache_hits"]),
+                "entry_cache_misses": int(counters["entry_cache_misses"]),
+                "tickers_missing_entry_data": int(
+                    counters["tickers_missing_entry_data"]
+                ),
+                "failed_windows": int(counters["failed_windows"]),
+                "unresolved_windows": int(counters["unresolved_windows"]),
+                "skipped_insufficient_history": int(
+                    counters["skipped_insufficient_history"]
+                ),
+                "cache_hits": int(counters["cache_hits"]),
+                "cache_misses": int(counters["cache_misses"]),
+                "phase_pct": phase_pct,
+                **rates,
+            }
+
+        for offset in range(0, total_tickers, batch_size):
+            batch = tickers[offset : offset + batch_size]
+            _set_job_progress(
+                "sliding-window-research",
+                "loading-data",
+                pct=5.0 + 90.0 * completed_tickers / total_tickers,
+                label="Sliding-window research",
+                detail=(
+                    f"Loading data for tickers {offset + 1}-"
+                    f"{min(offset + len(batch), total_tickers)} of {total_tickers}..."
+                ),
+                active=True,
+                payload=progress_payload(summary, phase_pct=25.0),
+            )
+            prepared_frames: dict[str, pd.DataFrame] = {}
+            cache_misses: list[str] = []
+            for ticker in batch:
+                revision = str(ticker_revisions.get(ticker) or latest_market_date)
+                cached = PREPARED_FRAME_CACHE.get(ticker, revision)
+                if cached is None:
+                    cache_misses.append(ticker)
+                    summary["cache_misses"] = int(summary["cache_misses"]) + 1
+                else:
+                    prepared_frames[ticker] = cached
+                    summary["cache_hits"] = int(summary["cache_hits"]) + 1
+
+            loaded = db.get_ohlcv_frames(cache_misses) if cache_misses else {}
+            for ticker in cache_misses:
+                revision = str(ticker_revisions.get(ticker) or latest_market_date)
+                prepared = prepare_research_frame(loaded.get(ticker, pd.DataFrame()))
+                PREPARED_FRAME_CACHE.put(ticker, revision, prepared)
+                prepared_frames[ticker] = prepared.copy(deep=True)
+
+            for ticker_in_batch, ticker in enumerate(batch, start=1):
+                last_published_completed = -1
+
+                def publish_window(local: dict[str, int]) -> None:
+                    nonlocal last_published_completed
+                    local_completed = int(local["successful_windows"]) + int(
+                        local["failed_windows"]
+                    )
+                    if local_completed == last_published_completed:
+                        return
+                    if local_completed % 10 and local_completed != 1:
+                        return
+                    last_published_completed = local_completed
+                    live = dict(summary)
+                    for key in (
+                        "entry_matches",
+                        "successful_windows",
+                        "failed_windows",
+                        "unresolved_windows",
+                    ):
+                        live[key] = int(summary[key]) + int(local[key])
+                    payload = progress_payload(
+                        live,
+                        phase_pct=100.0 * ticker_in_batch / max(1, len(batch)),
+                    )
+                    payload["active_ticker"] = ticker
+                    _set_job_progress(
+                        "sliding-window-research",
+                        "scanning-windows",
+                        pct=5.0 + 90.0 * completed_tickers / total_tickers,
+                        label="Sliding-window research",
+                        detail=(
+                            f"Scanning {ticker} · {payload['windows_completed']} "
+                            f"windows · {payload['successful_windows']} hits"
+                        ),
+                        active=True,
+                        payload=payload,
+                    )
+
+                ticker_rows, ticker_summary = analyze_ticker_windows(
+                    ticker,
+                    prepared_frames[ticker],
+                    target_return_pct=target_return_pct,
+                    max_window_days=max_window_days,
+                    history_years=history_years,
+                    frame_is_prepared=True,
+                    entry_interpreter=entry_interpreter,
+                    entry_strategy=entry_strategy,
+                    window_progress_callback=publish_window,
+                )
+                if not ticker_rows.empty:
+                    result_frames.append(ticker_rows)
+                summary["tickers_scanned"] = int(summary["tickers_scanned"]) + 1
+                if not prepared_frames[ticker].empty:
+                    summary["tickers_with_data"] = int(summary["tickers_with_data"]) + 1
+                for key, value in ticker_summary.items():
+                    summary[key] = int(summary[key]) + int(value)
+                completed_tickers += 1
+                _set_job_progress(
+                    "sliding-window-research",
+                    "scanning-windows",
+                    pct=5.0 + 90.0 * completed_tickers / total_tickers,
+                    label="Sliding-window research",
+                    detail=(
+                        f"Scanned {completed_tickers} of {total_tickers} tickers · "
+                        f"{int(summary['successful_windows'])} hits"
+                    ),
+                    active=True,
+                    payload=progress_payload(
+                        summary,
+                        phase_pct=100.0 * ticker_in_batch / max(1, len(batch)),
+                    ),
+                )
+
+        rows = (
+            pd.concat(result_frames, ignore_index=True)
+            if result_frames
+            else pd.DataFrame(
+                columns=RESEARCH_COLUMNS
+                + (
+                    [field[0] for field in entry_interpreter.entry_observation_fields()]
+                    if entry_interpreter is not None
+                    else []
+                )
+            )
+        )
+        hit_days = rows.loc[rows["target_hit"] == 1, "days_to_target"]
+        summary["median_days_to_target"] = (
+            round(float(hit_days.median()), 2) if not hit_days.empty else 0.0
+        )
+        summary.update(
+            calculate_research_rates(
+                int(summary["successful_windows"]), int(summary["failed_windows"])
+            )
+        )
+        _set_job_progress(
+            "sliding-window-research",
+            "preparing-csv",
+            pct=98.0,
+            label="Sliding-window research",
+            detail="Preparing CSV export...",
+            active=True,
+            payload=progress_payload(summary, phase_pct=50.0),
+        )
+        csv_path = _write_sliding_window_research_csv(rows)
+        return {
+            "summary": summary,
+            "rows": _json_safe_value(rows.head(100).to_dict(orient="records")),
+            "entry_columns": (
+                [
+                    {"column": column, "label": label}
+                    for column, label, _member, _expression in entry_interpreter.entry_observation_fields()
+                ]
+                if entry_interpreter is not None
+                else []
+            ),
+            "preview_limit": 100,
+            "csv_filename": csv_path.name,
+            "download_url": (
+                f"/api/research/sliding-window/download?filename={csv_path.name}"
+            ),
+            "parameters": {
+                "scan_scope": _normalize_market_source(scan_scope),
+                "entry_strategy": entry_strategy,
+                "target_return_pct": target_return_pct,
+                "max_window_days": max_window_days,
+                "history_years": history_years,
+            },
+        }
+    finally:
+        close = getattr(db, "close", None)
+        if callable(close):
+            close()
+
+
+@app.get("/api/research/sliding-window")
+async def sliding_window_research_view(
+    scan_scope: Optional[str] = None,
+    ticker_list: Optional[str] = None,
+    target_return_pct: float = 25.0,
+    max_window_days: int = 30,
+    history_years: str = "5",
+    entry_strategy: Optional[str] = None,
+):
+    """Find close-based target windows and export their starting features."""
+    if target_return_pct <= 0:
+        raise HTTPException(status_code=400, detail="Profit target must be positive")
+    if max_window_days < 1:
+        raise HTTPException(
+            status_code=400,
+            detail="Maximum window width must be at least one trading session",
+        )
+    selected_entry = str(entry_strategy or "").strip() or None
+    entry_interpreter = None
+    if selected_entry is not None:
+        entry_interpreter = _research_entry_interpreter(selected_entry)
+    history_text = str(history_years or "5").strip().lower()
+    if history_text == "all":
+        parsed_history_years = None
+    else:
+        try:
+            parsed_history_years = int(history_text)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail="Research history must be 1, 3, 5, or all",
+            ) from exc
+        if parsed_history_years not in {1, 3, 5}:
+            raise HTTPException(
+                status_code=400,
+                detail="Research history must be 1, 3, 5, or all",
+            )
+
+    _set_job_progress(
+        "sliding-window-research",
+        "starting",
+        pct=0.0,
+        label="Sliding-window research",
+        detail="Starting research...",
+        active=True,
+        payload={"phase_pct": 0.0},
+    )
+    try:
+        execute_kwargs = {
+            "scan_scope": scan_scope,
+            "ticker_list": ticker_list,
+            "target_return_pct": float(target_return_pct),
+            "max_window_days": int(max_window_days),
+            "history_years": parsed_history_years,
+        }
+        if selected_entry is not None:
+            execute_kwargs["entry_strategy"] = selected_entry
+            execute_kwargs["entry_interpreter"] = entry_interpreter
+        result = await asyncio.to_thread(
+            _execute_sliding_window_research, **execute_kwargs
+        )
+    except ValueError as exc:
+        _set_job_progress(
+            "sliding-window-research",
+            "failed",
+            pct=100.0,
+            label="Sliding-window research",
+            detail=str(exc),
+            active=False,
+            error=str(exc),
+        )
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Sliding-window research failed: %s", exc, exc_info=True)
+        _set_job_progress(
+            "sliding-window-research",
+            "failed",
+            pct=100.0,
+            label="Sliding-window research",
+            detail=str(exc),
+            active=False,
+            error=str(exc),
+        )
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    summary = result.get("summary", {})
+    _set_job_progress(
+        "sliding-window-research",
+        "done",
+        pct=100.0,
+        label="Sliding-window research",
+        detail=f"Found {int(summary.get('successful_windows', 0))} windows",
+        active=False,
+        payload={
+            **summary,
+            "tickers_completed": int(summary.get("tickers_scanned", 0)),
+            "total": int(summary.get("tickers_scanned", 0)),
+            "phase_pct": 100.0,
+        },
+    )
+    return result
+
+
+@app.get("/api/research/sliding-window/download")
+async def download_sliding_window_research(filename: str):
+    """Download one generated research CSV without exposing arbitrary paths."""
+    safe_name = Path(filename).name
+    if safe_name != filename or not safe_name.startswith("sliding_window_research_"):
+        raise HTTPException(status_code=400, detail="Invalid research export name")
+    csv_path = _research_exports_dir() / safe_name
+    if csv_path.suffix.lower() != ".csv" or not csv_path.is_file():
+        raise HTTPException(status_code=404, detail="Research export not found")
+    return FileResponse(csv_path, media_type="text/csv", filename=safe_name)
+
+
+@app.get("/api/research/sliding-window/patterns")
+async def sliding_window_research_patterns(
+    filename: str,
+    feature: str = "ema_20_slope_pct_10",
+    x_feature: str = "ema_20_slope_pct_10",
+    y_feature: str = "ema_20_reg_r_squared_20",
+    bins: int = 10,
+    minimum_cell_count: int = 20,
+):
+    """Return compact full-result aggregates for the research pattern explorer."""
+    safe_name = Path(filename).name
+    if safe_name != filename or not safe_name.startswith("sliding_window_research_"):
+        raise HTTPException(status_code=400, detail="Invalid research export name")
+    csv_path = _research_exports_dir() / safe_name
+    if csv_path.suffix.lower() != ".csv" or not csv_path.is_file():
+        raise HTTPException(status_code=404, detail="Research export not found")
+    try:
+        frame = await asyncio.to_thread(pd.read_csv, csv_path)
+        result = await asyncio.to_thread(
+            build_research_pattern_analysis,
+            frame,
+            feature=feature,
+            x_feature=x_feature,
+            y_feature=y_feature,
+            bins=bins,
+            minimum_cell_count=minimum_cell_count,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _json_safe_value(result)
+
+
 @app.get("/api/backtest")
 async def backtest_view(
     strategy: Optional[str] = None,
@@ -4543,7 +5126,7 @@ async def backtest_view(
     target_return_pct: Optional[float] = None,
     target_horizon_days: Optional[int] = None,
 ):
-    """Evaluate a saved strategy and return ranked quality metrics for the UI."""
+    """Evaluate a saved DSLX strategy and return ranked quality metrics."""
     strategy_name = (strategy or "").strip()
     dsl_text = (dsl_content or "").strip()
     source_type = "editor" if dsl_text else "saved"
@@ -4580,7 +5163,7 @@ async def backtest_view(
             "chart": {"data": [], "layout": {}},
         }
 
-    strat_path = Path("strategies") / f"{strategy_name}.dsl"
+    strat_path = _dslx_strategy_path(strategy_name) if strategy_name else Path()
     if not dsl_text and not strat_path.exists():
         raise HTTPException(status_code=404, detail="Strategy not found")
 
@@ -4738,6 +5321,21 @@ async def backtest_view(
                 ),
                 "target_entries": int(row.get("Target Entries", 0) or 0),
                 "target_hits": int(row.get("Target Hits", 0) or 0),
+                "target_speed_score_pct": round(
+                    _finite_number(row.get("Target Speed Score (%)")), 2
+                ),
+                "target_days_to_hit": round(
+                    _finite_number(row.get("Target Days To Hit"), 0.0), 2
+                ),
+                "target_exit_return_pct": round(
+                    _finite_number(row.get("Target Exit Return (%)")), 2
+                ),
+                "target_signal_count": int(
+                    _finite_number(row.get("Target Signal Count"), 0.0)
+                ),
+                "target_unresolved_entries": int(
+                    _finite_number(row.get("Target Unresolved Entries"), 0.0)
+                ),
             }
         )
 
@@ -4784,15 +5382,10 @@ async def backtest_view(
         detail=f"{len(df)} rows scored",
         structure_profile=structure_profile,
     )
-    target_entries = (
-        int(pd.to_numeric(df.get("Target Entries"), errors="coerce").fillna(0).sum())
-        if "Target Entries" in df
-        else 0
-    )
-    target_hits = (
-        int(pd.to_numeric(df.get("Target Hits"), errors="coerce").fillna(0).sum())
-        if "Target Hits" in df
-        else 0
+    target_summary = _target_quality_summary(
+        df,
+        target_return_pct=target_return_pct,
+        target_horizon_days=target_horizon_days,
     )
 
     return {
@@ -4813,13 +5406,7 @@ async def backtest_view(
             ),
             "avg_sharpe": round(float(_trade_rows_for_summary(df)["Sharpe"].mean()), 2),
             "trades": _trade_count_for_summary(df),
-            "target_hit_rate_pct": (
-                round(target_hits * 100 / target_entries, 2) if target_entries else None
-            ),
-            "target_entries": target_entries,
-            "target_hits": target_hits,
-            "target_return_pct": target_return_pct,
-            "target_horizon_days": target_horizon_days,
+            **target_summary,
         },
         "strategy_profile": structure_profile,
         "strategy_summaries": [strategy_summary],
@@ -4885,9 +5472,7 @@ async def backtest_matrix_view(
         }
 
     missing = [
-        name
-        for name in strategy_names
-        if not (Path("strategies") / f"{name}.dsl").exists()
+        name for name in strategy_names if not _dslx_strategy_path(name).exists()
     ]
     if missing:
         raise HTTPException(
@@ -5268,7 +5853,7 @@ async def backtest_matrix_view(
                         active=active,
                     )
 
-                strat_path = Path("strategies") / f"{strategy_name}.dsl"
+                strat_path = _dslx_strategy_path(strategy_name)
                 evaluate_kwargs = {
                     "strategy_path": strat_path.as_posix(),
                     "strategy_name": strategy_name,
@@ -5577,15 +6162,10 @@ async def backtest_matrix_view(
     safe_limit = max(1, min(int(limit), 5000))
     view = df.head(safe_limit).copy() if not df.empty else df
     rows = [_backtest_row_from_series(row) for _, row in view.iterrows()]
-    target_entries = (
-        int(pd.to_numeric(df.get("Target Entries"), errors="coerce").fillna(0).sum())
-        if "Target Entries" in df
-        else 0
-    )
-    target_hits = (
-        int(pd.to_numeric(df.get("Target Hits"), errors="coerce").fillna(0).sum())
-        if "Target Hits" in df
-        else 0
+    target_summary = _target_quality_summary(
+        df,
+        target_return_pct=target_return_pct,
+        target_horizon_days=target_horizon_days,
     )
     csv_label = (
         "backtest_matrix_"
@@ -5690,13 +6270,7 @@ async def backtest_matrix_view(
                 ),
                 2,
             ),
-            "target_hit_rate_pct": (
-                round(target_hits * 100 / target_entries, 2) if target_entries else None
-            ),
-            "target_entries": target_entries,
-            "target_hits": target_hits,
-            "target_return_pct": target_return_pct,
-            "target_horizon_days": target_horizon_days,
+            **target_summary,
             "trades": _trade_count_for_summary(df),
         },
         "rows": rows,

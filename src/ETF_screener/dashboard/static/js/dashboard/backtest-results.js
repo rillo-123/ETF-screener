@@ -18,6 +18,7 @@ function setBacktestEmptyState(message) {
   updateBacktestBestStructureCard([]);
   setBacktestStructurePanelVisible(false);
   setBacktestBehaviorPanelVisible(false);
+  renderBacktestTargetQuality([]);
   updateBacktestTableHeaderState();
   if (chartDiv && window.Plotly) {
     Plotly.purge(chartDiv);
@@ -60,6 +61,7 @@ function prepareBacktestLiveResults(message = "Waiting for scored backtest rows.
   updateBacktestBestStructureCard([]);
   setBacktestStructurePanelVisible(false);
   setBacktestBehaviorPanelVisible(false);
+  renderBacktestTargetQuality([]);
   updateBacktestTableHeaderState();
   populateBacktestAxisControls(backtestDefaultMetrics());
   renderBacktestScatter();
@@ -69,6 +71,9 @@ function prepareBacktestLiveResults(message = "Waiting for scored backtest rows.
 
 function backtestDefaultMetrics() {
   return [
+    { key: "target_hit_rate_pct", label: "Target Probability (%)", kind: "percent" },
+    { key: "target_speed_score_pct", label: "Target Speed Score", kind: "score" },
+    { key: "target_days_to_hit", label: "Days to Target", kind: "days" },
     { key: "quality_score", label: "Quality Score", kind: "score" },
     { key: "return_pct", label: "Return (%)", kind: "percent" },
     { key: "win_rate_pct", label: "Win Rate (%)", kind: "percent" },
@@ -199,6 +204,14 @@ function normalizeBacktestStrategySummary(summary, index = 0, axisCatalog = back
     axis_order: Array.isArray(summary?.axis_order) && summary.axis_order.length > 0
       ? summary.axis_order.map((item) => String(item || "")).filter(Boolean)
       : catalog.map((axis) => axis.key),
+    target_hit_rate_pct: Number(summary?.target_hit_rate_pct ?? 0) || 0,
+    target_speed_score_pct: Number(summary?.target_speed_score_pct ?? 0) || 0,
+    target_median_days: Number(summary?.target_median_days ?? 0) || 0,
+    target_confidence_low_pct: Number(summary?.target_confidence_low_pct ?? 0) || 0,
+    target_confidence_high_pct: Number(summary?.target_confidence_high_pct ?? 0) || 0,
+    target_entries: Math.max(0, Math.round(Number(summary?.target_entries ?? 0) || 0)),
+    target_hits: Math.max(0, Math.round(Number(summary?.target_hits ?? 0) || 0)),
+    target_unresolved_entries: Math.max(0, Math.round(Number(summary?.target_unresolved_entries ?? 0) || 0)),
   };
   normalized.behavior_profile = deriveBacktestBehaviorProfile(normalized);
   normalized.has_behavior_data = backtestStrategySummaryHasBehaviorData(normalized);
@@ -230,6 +243,39 @@ function setBacktestBehaviorPanelVisible(show) {
     return;
   }
   panel.classList.toggle("hidden", !show);
+}
+
+function renderBacktestTargetQuality(summaries = backtestStrategySummaries) {
+  const panel = document.getElementById("backtest-target-quality-panel");
+  const body = document.getElementById("backtest-target-quality-body");
+  if (!panel || !body) {
+    return;
+  }
+  const rows = (Array.isArray(summaries) ? summaries : [])
+    .filter((summary) => Number(summary?.target_entries || 0) > 0 || Number(summary?.target_unresolved_entries || 0) > 0)
+    .sort((left, right) => (
+      Number(right?.target_hit_rate_pct || 0) - Number(left?.target_hit_rate_pct || 0)
+      || Number(right?.target_speed_score_pct || 0) - Number(left?.target_speed_score_pct || 0)
+    ));
+  panel.classList.toggle("hidden", rows.length === 0);
+  body.innerHTML = rows.map((summary) => {
+    const entries = Number(summary.target_entries || 0);
+    const hits = Number(summary.target_hits || 0);
+    const probability = entries > 0 ? `${Number(summary.target_hit_rate_pct || 0).toFixed(1)}%` : "—";
+    const confidence = entries > 0
+      ? `${Number(summary.target_confidence_low_pct || 0).toFixed(1)}%–${Number(summary.target_confidence_high_pct || 0).toFixed(1)}%`
+      : "—";
+    const medianDay = Number(summary.target_median_days || 0);
+    return `<tr>
+      <td class="px-4 py-3 font-semibold text-slate-800">${escapeHtml(summary.strategy || "")}</td>
+      <td class="px-4 py-3 font-mono font-bold text-amber-700">${probability}</td>
+      <td class="px-4 py-3 font-mono text-slate-600">${confidence}</td>
+      <td class="px-4 py-3 font-mono text-violet-700">${entries > 0 ? Number(summary.target_speed_score_pct || 0).toFixed(1) : "—"}</td>
+      <td class="px-4 py-3 font-mono">${medianDay > 0 ? `${medianDay.toFixed(1)}d` : "—"}</td>
+      <td class="px-4 py-3 font-mono">${hits} / ${entries}</td>
+      <td class="px-4 py-3 font-mono">${Number(summary.target_unresolved_entries || 0)}</td>
+    </tr>`;
+  }).join("");
 }
 
 function syncBacktestStrategySummariesFromRaceState() {
@@ -269,6 +315,7 @@ function setBacktestStructureData({
   setBacktestStructurePanelVisible(backtestStrategySummaries.length > 0);
   renderBacktestStructureRadar();
   renderBacktestBehaviorRadar();
+  renderBacktestTargetQuality(backtestStrategySummaries);
 }
 
 function getBacktestMetricLabel(key) {
@@ -424,6 +471,13 @@ function normalizeBacktestMatrixRow(row) {
     max_dd_pct: Number(row.max_dd_pct ?? row["Max DD (%)"] ?? 0) || 0,
     trades,
     days_since_entry: Number(row.days_since_entry ?? row["Days Since Entry"] ?? 999) || 999,
+    target_hit_rate_pct: Number(row.target_hit_rate_pct ?? row["Target Hit Rate (%)"] ?? 0) || 0,
+    target_entries: Math.max(0, Math.round(Number(row.target_entries ?? row["Target Entries"] ?? 0) || 0)),
+    target_hits: Math.max(0, Math.round(Number(row.target_hits ?? row["Target Hits"] ?? 0) || 0)),
+    target_speed_score_pct: Number(row.target_speed_score_pct ?? row["Target Speed Score (%)"] ?? 0) || 0,
+    target_days_to_hit: Math.max(0, Math.round(Number(row.target_days_to_hit ?? row["Target Days To Hit"] ?? 0) || 0)),
+    target_exit_return_pct: Number(row.target_exit_return_pct ?? row["Target Exit Return (%)"] ?? 0) || 0,
+    target_unresolved_entries: Math.max(0, Math.round(Number(row.target_unresolved_entries ?? row["Target Unresolved Entries"] ?? 0) || 0)),
   };
   normalized.quality_score = Number(computeBacktestLiveQuality(normalized).toFixed(2));
   return normalized;
@@ -491,6 +545,9 @@ function getBacktestTableSortConfig() {
   return [
     { key: "ticker", label: "Ticker", defaultDirection: "asc" },
     { key: "strategy", label: "Strategy", defaultDirection: "asc" },
+    { key: "target_hit_rate_pct", label: "Target", defaultDirection: "desc" },
+    { key: "target_speed_score_pct", label: "Speed", defaultDirection: "desc" },
+    { key: "target_days_to_hit", label: "Hit Day", defaultDirection: "asc" },
     { key: "quality_score", label: "Quality", defaultDirection: "desc" },
     { key: "return_pct", label: "Return", defaultDirection: "desc" },
     { key: "win_rate_pct", label: "Win Rate", defaultDirection: "desc" },
@@ -652,6 +709,10 @@ function updateBacktestSummaryCardsFromRows(summaryRows = backtestMatrixRows) {
   const medianReturnNode = document.getElementById("bt-median-return");
   const medianDrawdownNode = document.getElementById("bt-median-drawdown");
   const avgSharpeNode = document.getElementById("bt-avg-sharpe");
+  const targetRateNode = document.getElementById("bt-target-hit-rate");
+  const targetSpeedNode = document.getElementById("bt-target-speed-score");
+  const targetMedianNode = document.getElementById("bt-target-median-days");
+  const targetSampleNode = document.getElementById("bt-target-sample");
   if (strategyNode) {
     strategyNode.textContent = strategyCount > 1 ? `${strategyCount} strategies` : (rows[0]?.strategy || "Running");
   }
@@ -672,6 +733,28 @@ function updateBacktestSummaryCardsFromRows(summaryRows = backtestMatrixRows) {
   }
   if (avgSharpeNode) {
     avgSharpeNode.textContent = avg(sharpeValues).toFixed(2);
+  }
+  const targetEntries = rows.reduce((sum, row) => sum + Number(row.target_entries || 0), 0);
+  const targetHits = rows.reduce((sum, row) => sum + Number(row.target_hits || 0), 0);
+  const unresolved = rows.reduce((sum, row) => sum + Number(row.target_unresolved_entries || 0), 0);
+  const targetSpeedTotal = rows.reduce(
+    (sum, row) => sum + (Number(row.target_speed_score_pct || 0) * Number(row.target_entries || 0)),
+    0
+  );
+  const targetHitDays = rows
+    .map((row) => Number(row.target_days_to_hit || 0))
+    .filter((value) => value > 0);
+  if (targetRateNode) {
+    targetRateNode.textContent = targetEntries > 0 ? `${((targetHits / targetEntries) * 100).toFixed(1)}%` : "—";
+  }
+  if (targetSpeedNode) {
+    targetSpeedNode.textContent = targetEntries > 0 ? (targetSpeedTotal / targetEntries).toFixed(1) : "—";
+  }
+  if (targetMedianNode) {
+    targetMedianNode.textContent = targetHitDays.length ? `${median(targetHitDays).toFixed(1)}d` : "—";
+  }
+  if (targetSampleNode) {
+    targetSampleNode.textContent = `${targetEntries} / ${unresolved}`;
   }
 }
 
@@ -735,6 +818,9 @@ function renderBacktestTable(rows) {
             <span>${escapeHtml(row.strategy || "")}</span>
           </span>
         </td>
+        <td class="px-4 py-3 font-mono font-bold ${Number(row.target_hits || 0) > 0 ? "text-emerald-600" : "text-slate-500"}">${Number(row.target_entries || 0) > 0 ? `${Number(row.target_hits || 0)}/${Number(row.target_entries || 0)}` : "—"}</td>
+        <td class="px-4 py-3 font-mono text-violet-700">${Number(row.target_speed_score_pct || 0).toFixed(1)}</td>
+        <td class="px-4 py-3 font-mono">${Number(row.target_days_to_hit || 0) > 0 ? Number(row.target_days_to_hit) : "—"}</td>
         <td class="px-4 py-3 font-mono text-indigo-700">${Number(row.quality_score || 0).toFixed(2)}</td>
         <td class="px-4 py-3 font-mono ${Number(row.return_pct || 0) >= 0 ? "text-emerald-600" : "text-rose-600"}">${Number(row.return_pct || 0).toFixed(2)}%</td>
         <td class="px-4 py-3 font-mono">${Number(row.win_rate_pct || 0).toFixed(2)}%</td>

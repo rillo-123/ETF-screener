@@ -24,6 +24,68 @@ from ETF_screener.storage import ParquetStorage
 client = TestClient(app)
 
 
+def _write_test_dslx_catalog(monkeypatch, tmp_path, *names):
+    directory = tmp_path / "strategies" / "dslx"
+    directory.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(app_fast, "DSLX_STRATEGY_DIRECTORY", directory)
+    for name in names:
+        (directory / f"{name}.dslx").write_text(
+            f"""strategy {name} {{
+  candles timeframe "1d" as regular
+  scan latest
+  candle green {{ when => is_green }}
+  entrystruct {{ green }}
+  exitstruct {{ pass }}
+}}
+""",
+            encoding="utf-8",
+        )
+    return directory
+
+
+def test_target_quality_summary_weights_overlapping_signal_windows():
+    frame = pd.DataFrame(
+        [
+            {
+                "Ticker": "AAA",
+                "Target Entries": 2,
+                "Target Hits": 1,
+                "Target Signal Count": 3,
+                "Target Unresolved Entries": 1,
+                "Target Speed Score (%)": 33.33,
+                "Target Days To Hit": 2.0,
+                "Target Exit Return (%)": 0.0,
+                "Target Hit Days": [2],
+                "Target Exit Returns (%)": [25.0, -25.0],
+            },
+            {
+                "Ticker": "BBB",
+                "Target Entries": 1,
+                "Target Hits": 1,
+                "Target Signal Count": 1,
+                "Target Unresolved Entries": 0,
+                "Target Speed Score (%)": 100.0,
+                "Target Days To Hit": 1.0,
+                "Target Exit Return (%)": 25.0,
+                "Target Hit Days": [1],
+                "Target Exit Returns (%)": [25.0],
+            },
+        ]
+    )
+
+    summary = app_fast._target_quality_summary(frame)
+
+    assert summary["target_entries"] == 3
+    assert summary["target_hits"] == 2
+    assert summary["target_hit_rate_pct"] == 66.67
+    assert summary["target_speed_score_pct"] == 55.55
+    assert summary["target_median_days"] == 1.5
+    assert summary["target_avg_exit_return_pct"] == 8.33
+    assert summary["target_unresolved_entries"] == 1
+    assert summary["target_ticker_count"] == 2
+    assert summary["target_overlapping_windows"] is True
+
+
 def _make_fake_ohlcv(ticker: str, n: int = 150) -> pd.DataFrame:
     """Return a deterministic synthetic OHLCV DataFrame for offline testing."""
     rng = np.random.default_rng(seed=42)
@@ -98,6 +160,20 @@ def test_tab_bar_visible():
     assert ">Query<" not in html
     assert ">Backtester<" in html
     assert 'id="bt-median-return"' in html
+    assert (
+        'id="bt-target-return-pct" type="number" min="0.1" step="0.1" value="25"'
+        in html
+    )
+    assert (
+        'id="bt-target-horizon-days" type="number" min="1" step="1" value="30"' in html
+    )
+    assert 'id="bt-target-speed-score"' in html
+    assert 'id="bt-target-median-days"' in html
+    assert 'id="backtest-target-quality-panel"' in html
+    assert 'id="backtest-target-quality-body"' in html
+    assert 'id="backtest-strategy-list"' in html
+    assert 'id="bt-source-saved"' in html
+    assert "Only files in <code>strategies/dslx</code> are selectable" in html
     assert 'id="tab-btn-screener" class="tab-btn active' in html
     assert 'id="tab-btn-editor"' in html
     assert 'id="tab-editor"' in html
@@ -166,7 +242,8 @@ def test_tab_bar_visible():
     assert "/api/market-data/refresh?" in dashboard_source
     assert 'refreshParams.set("force", "false")' in dashboard_source
     assert "/static/js/dashboard-loader.js" not in html
-    assert "supertrend_continuation" in html
+    assert "ha_breakout" in html
+    assert "supertrend_continuation" not in html
     assert "SWARM_DNA_SCHEMA_VERSION" not in dashboard_source
     assert "SWARM_DNA_CONFIG_PATH" not in dashboard_source
     assert "config/swarm_agent_dna.json" not in dashboard_source
@@ -347,8 +424,19 @@ def test_api_status():
     assert response.status_code == 200
 
 
-def test_screen_endpoint():
-    """Verify the screen endpoint returns data from the DB."""
+def test_screen_endpoint(monkeypatch):
+    """Verify the screen endpoint preserves its response contract."""
+    monkeypatch.setattr(
+        app_fast,
+        "screen_with_controls",
+        lambda **_kwargs: {
+            "matches": [{"ticker": "AAA.ST", "close": 100.0}],
+            "errors": [],
+            "total_errors": 0,
+            "total_candidates": 1,
+            "filters": {},
+        },
+    )
     response = client.get("/api/screen")
     assert response.status_code == 200
     data = response.json()
@@ -862,30 +950,42 @@ def test_dslx_editor_lists_and_loads_file_backed_scripts():
     strategy_names = set(listing.json())
     assert {
         "simple_green",
-        "ha_dipfinder",
-        "ha_breakout_strict",
-        "ha_breakout_average",
-        "ha_breakout_loose",
+        "ha_breakout",
+        "ha_compression_breakout",
+        "ha_red_to_green",
     }.issubset(strategy_names)
+    assert set(client.get("/api/strategies").json()) == strategy_names
 
     script = client.get("/api/dslx-strategy/simple_green")
 
     assert script.status_code == 200
     assert "entrystruct" in script.json()["content"]
     assert "exitstruct { pass }" in script.json()["content"]
+    assert (
+        client.get("/api/strategy/simple_green").json()["content"]
+        == script.json()["content"]
+    )
 
-    structural = client.get("/api/dslx-strategy/ha_breakout_liquid_filtered_struct")
-    assert structural.status_code == 200
-    assert "entrystruct" in structural.json()["content"]
+    archived_duplicate = client.get(
+        "/api/dslx-strategy/ha_breakout_liquid_filtered_struct"
+    )
+    assert archived_duplicate.status_code == 404
+    assert "ha_breakout_liquid_filtered_struct" not in strategy_names
 
-    dipfinder = client.get("/api/dslx-strategy/ha_dipfinder")
-    assert dipfinder.status_code == 200
-    assert "green_1\n    green_2\n    green_3" in dipfinder.json()["content"]
-    assert "dip_red_1\n    dip_red_2\n    recovery" in dipfinder.json()["content"]
-    assert 'ema("low", 20).lower_wick_intersects' in dipfinder.json()["content"]
-    assert "close > dip_red_2.high" in dipfinder.json()["content"]
-    assert "at recovery.close" in dipfinder.json()["content"]
-    assert dipfinder.json()["content"].count('ema("close", 200).slope > 0') == 6
+    archived_dipfinder = client.get("/api/dslx-strategy/ha_dipfinder")
+    assert archived_dipfinder.status_code == 404
+    assert "ha_dipfinder" not in strategy_names
+
+    for archived_name in {
+        "ha_breakout_average",
+        "ha_breakout_early_days",
+        "ha_breakout_liquid_filtered",
+        "ha_breakout_loose",
+        "ha_breakout_strict",
+        "ha_three_strong_men",
+    }:
+        assert client.get(f"/api/dslx-strategy/{archived_name}").status_code == 404
+        assert archived_name not in strategy_names
 
 
 def test_dslx_catalogue_discovers_new_file_without_backend_restart(
@@ -1691,12 +1791,12 @@ def test_backtest_matrix_returns_race_payload(monkeypatch):
                         "total": 2,
                         "ticker_result": {
                             "ticker": (
-                                "AAA.DE" if strategy_name == "buy_the_dip" else "BBB.ST"
+                                "AAA.DE" if strategy_name == "ha_breakout" else "BBB.ST"
                             ),
                             "completed": 1,
                             "total": 2,
                             "return_pct": (
-                                12.0 if strategy_name == "buy_the_dip" else 3.0
+                                12.0 if strategy_name == "ha_breakout" else 3.0
                             ),
                             "win_rate_pct": 60.0,
                             "profit_factor": 1.4,
@@ -1707,7 +1807,7 @@ def test_backtest_matrix_returns_race_payload(monkeypatch):
                     },
                 }
             )
-        if strategy_name == "buy_the_dip":
+        if strategy_name == "ha_breakout":
             return pd.DataFrame(
                 [
                     {
@@ -1751,7 +1851,7 @@ def test_backtest_matrix_returns_race_payload(monkeypatch):
         "ETF_screener.dashboard.app_fast._set_job_progress", fake_set_job_progress
     )
 
-    response = client.get("/api/backtest/matrix?strategies=buy_the_dip,loose_trend")
+    response = client.get("/api/backtest/matrix?strategies=ha_breakout,ha_red_to_green")
     assert response.status_code == 200
     data = response.json()
 
@@ -1760,7 +1860,7 @@ def test_backtest_matrix_returns_race_payload(monkeypatch):
     assert data["race"]["run_id"] == data["run_id"]
     assert data["summary"]["strategy_count"] == 2
     assert len(data["strategy_summaries"]) == 2
-    assert data["strategy_summaries"][0]["strategy"] == "buy_the_dip"
+    assert data["strategy_summaries"][0]["strategy"] == "ha_breakout"
     assert data["strategy_summaries"][0]["status"] == "done"
     assert data["strategy_summaries"][0]["progress_pct"] == 100.0
     assert data["race"]["completed"] == 2
@@ -1776,7 +1876,7 @@ def test_backtest_matrix_returns_race_payload(monkeypatch):
     last_payload = payload_calls[-1]["kwargs"]["payload"]["backtest_race"]
     assert last_payload["total"] == 2
     assert len(last_payload["lanes"]) == 2
-    assert last_payload["lanes"][0]["strategy"] == "buy_the_dip"
+    assert last_payload["lanes"][0]["strategy"] == "ha_breakout"
     live_payload = next(
         call["kwargs"]["payload"]["backtest_race"]
         for call in payload_calls
@@ -1806,7 +1906,7 @@ def test_backtest_matrix_returns_race_payload(monkeypatch):
     )
     assert any(event["type"] == "run_started" for event in events)
     assert any(
-        event["type"] == "lane_started" and event["lane"] == "buy_the_dip"
+        event["type"] == "lane_started" and event["lane"] == "ha_breakout"
         for event in events
     )
     ticker_events = [event for event in events if event["type"] == "ticker_done"]
@@ -1814,9 +1914,9 @@ def test_backtest_matrix_returns_race_payload(monkeypatch):
     first_ticker = next(
         event["payload"]
         for event in ticker_events
-        if event["payload"].get("strategy") == "buy_the_dip"
+        if event["payload"].get("strategy") == "ha_breakout"
     )
-    assert first_ticker["strategy"] == "buy_the_dip"
+    assert first_ticker["strategy"] == "ha_breakout"
     assert first_ticker["ticker"] == "AAA.DE"
     assert first_ticker["scored"] is True
     assert first_ticker["no_trade"] is False
@@ -1894,7 +1994,7 @@ def test_backtest_matrix_live_race_payload_averages_ticker_metrics(monkeypatch):
         "ETF_screener.dashboard.app_fast._set_job_progress", fake_set_job_progress
     )
 
-    response = client.get("/api/backtest/matrix?strategies=buy_the_dip")
+    response = client.get("/api/backtest/matrix?strategies=ha_breakout")
     assert response.status_code == 200
 
     payloads = [
@@ -1965,7 +2065,7 @@ def test_backtest_matrix_emits_cached_lane_event(monkeypatch):
         "ETF_screener.dashboard.app_fast._set_job_progress", fake_set_job_progress
     )
 
-    response = client.get("/api/backtest/matrix?strategies=buy_the_dip")
+    response = client.get("/api/backtest/matrix?strategies=ha_breakout")
     assert response.status_code == 200
     run_id = response.json()["run_id"]
 
@@ -1973,7 +2073,7 @@ def test_backtest_matrix_emits_cached_lane_event(monkeypatch):
     cached_events = [event for event in events if event["type"] == "lane_cached"]
     assert cached_events
     cached_payload = cached_events[0]["payload"]
-    assert cached_payload["strategy"] == "buy_the_dip"
+    assert cached_payload["strategy"] == "ha_breakout"
     assert cached_payload["cache_hit"] is True
     assert cached_payload["work_key"]
     assert cached_payload["detail"] == "Loaded cached results for 1 rows"
@@ -2251,11 +2351,7 @@ def test_market_refresh_endpoint_can_backfill_only_missing_symbols(monkeypatch):
 
 
 def test_backtest_endpoint_returns_ranked_metrics(monkeypatch, tmp_path):
-    strategies_dir = tmp_path / "strategies"
-    strategies_dir.mkdir()
-    (strategies_dir / "demo.dsl").write_text(
-        "TRIGGER: close > ema_20\nEXIT: close < ema_20\n", encoding="utf-8"
-    )
+    _write_test_dslx_catalog(monkeypatch, tmp_path, "demo")
 
     fake_df = pd.DataFrame(
         [
@@ -2270,6 +2366,14 @@ def test_backtest_endpoint_returns_ranked_metrics(monkeypatch, tmp_path):
                 "Max DD (%)": 8.1,
                 "Trades": 7,
                 "Days Since Entry": 3,
+                "Target Hit Rate (%)": 100.0,
+                "Target Entries": 1,
+                "Target Hits": 1,
+                "Target Speed Score (%)": 70.0,
+                "Target Days To Hit": 10,
+                "Target Exit Return (%)": 25.0,
+                "Target Signal Count": 4,
+                "Target Unresolved Entries": 0,
             }
         ]
     )
@@ -2277,41 +2381,42 @@ def test_backtest_endpoint_returns_ranked_metrics(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
         "ETF_screener.dashboard.app_fast.evaluate_strategies",
-        lambda strategy_path=None, dsl_content=None, strategy_name=None: fake_df,
+        lambda **_kwargs: fake_df,
     )
 
-    response = client.get("/api/backtest?strategy=demo")
+    response = client.get(
+        "/api/backtest?strategy=demo&target_return_pct=25&target_horizon_days=30"
+    )
     assert response.status_code == 200
     data = response.json()
     assert data["strategy_name"] == "demo"
     assert data["source_type"] == "saved"
     assert data["summary"]["count"] == 1
     assert data["summary"]["avg_sharpe"] == 1.4
+    assert data["summary"]["target_hit_rate_pct"] == 100.0
+    assert data["summary"]["target_speed_score_pct"] == 70.0
+    assert data["summary"]["target_median_days"] == 10.0
+    assert data["summary"]["target_entries"] == 1
+    assert data["summary"]["target_confidence_low_pct"] < 100.0
     assert data["csv_path"]
     assert data["strategy_axis_catalog"][0]["key"] == "trend_context"
-    assert data["strategy_profile"]["structure_score"] > 0
-    assert data["strategy_summaries"][0]["structure_score"] > 0
+    assert data["strategy_profile"]["structure_score"] == 0
+    assert data["strategy_summaries"][0]["structure_score"] == 0
     assert "structure_axes" in data["strategy_summaries"][0]
-    assert data["race"]["lanes"][0]["structure_score"] > 0
+    assert data["race"]["lanes"][0]["structure_score"] == 0
     exported = pd.read_csv(data["csv_path"])
     assert exported["Trades"].tolist() == [7]
     assert "df" not in exported.columns
     assert data["rows"][0]["ticker"] == "AAA.DE"
     assert data["rows"][0]["quality_score"] == 12.34
+    assert data["rows"][0]["target_days_to_hit"] == 10
     assert data["chart"]["data"][0]["type"] == "bar"
 
 
 def test_backtest_matrix_endpoint_runs_selected_strategies_in_universe(
     monkeypatch, tmp_path
 ):
-    strategies_dir = tmp_path / "strategies"
-    strategies_dir.mkdir()
-    (strategies_dir / "alpha.dsl").write_text(
-        "TRIGGER: close > ema_20\nEXIT: close < ema_20\n", encoding="utf-8"
-    )
-    (strategies_dir / "beta.dsl").write_text(
-        "TRIGGER: close > ema_50\nEXIT: close < ema_50\n", encoding="utf-8"
-    )
+    _write_test_dslx_catalog(monkeypatch, tmp_path, "alpha", "beta")
 
     captured = []
 
@@ -2371,7 +2476,7 @@ def test_backtest_matrix_endpoint_runs_selected_strategies_in_universe(
     assert data["source_type"] == "saved_matrix"
     assert data["summary"]["strategy_count"] == 2
     assert data["summary"]["count"] == 2
-    assert data["metrics"][0]["key"] == "quality_score"
+    assert data["metrics"][0]["key"] == "target_hit_rate_pct"
     assert data["strategy_axis_catalog"][0]["key"] == "trend_context"
     assert all("structure_score" in lane for lane in data["strategy_summaries"])
     assert all("structure_axes" in lane for lane in data["strategy_summaries"])
@@ -2385,11 +2490,7 @@ def test_backtest_matrix_endpoint_runs_selected_strategies_in_universe(
 
 
 def test_backtest_matrix_summary_ignores_zero_trade_rows(monkeypatch, tmp_path):
-    strategies_dir = tmp_path / "strategies"
-    strategies_dir.mkdir()
-    (strategies_dir / "alpha.dsl").write_text(
-        "TRIGGER: close > ema_20\nEXIT: close < ema_20\n", encoding="utf-8"
-    )
+    _write_test_dslx_catalog(monkeypatch, tmp_path, "alpha")
 
     def fake_evaluate(
         strategy_path=None,
@@ -2454,13 +2555,7 @@ def test_backtest_matrix_all_strategies_limits_nested_parallelism(
     monkeypatch, tmp_path
 ):
     strategies = ["alpha", "beta", "gamma", "delta", "epsilon"]
-    strategies_dir = tmp_path / "strategies"
-    strategies_dir.mkdir()
-    for name in strategies:
-        (strategies_dir / f"{name}.dsl").write_text(
-            "TRIGGER: close > ema_20\nEXIT: close < ema_20\n",
-            encoding="utf-8",
-        )
+    _write_test_dslx_catalog(monkeypatch, tmp_path, *strategies)
 
     class FakeDb:
         db_path = "fake-db"
@@ -2556,12 +2651,8 @@ def test_backtest_matrix_all_strategies_limits_nested_parallelism(
     assert state["max_active"] <= 4
 
 
-def test_backtest_endpoint_prefers_editor_dsl(monkeypatch, tmp_path):
-    strategies_dir = tmp_path / "strategies"
-    strategies_dir.mkdir()
-    (strategies_dir / "saved.dsl").write_text(
-        "TRIGGER: close > ema_20\nEXIT: close < ema_20\n", encoding="utf-8"
-    )
+def test_backtest_endpoint_prefers_editor_dslx(monkeypatch, tmp_path):
+    _write_test_dslx_catalog(monkeypatch, tmp_path, "saved")
 
     fake_df = pd.DataFrame(
         [
@@ -2593,12 +2684,15 @@ def test_backtest_endpoint_prefers_editor_dsl(monkeypatch, tmp_path):
         fake_evaluate,
     )
 
+    editor_dslx = (tmp_path / "strategies" / "dslx" / "saved.dslx").read_text(
+        encoding="utf-8"
+    )
     response = client.get(
-        "/api/backtest?strategy=saved&dsl_content=TRIGGER%3A%20close%20%3E%20ema_50"
+        "/api/backtest", params={"strategy": "saved", "dsl_content": editor_dslx}
     )
     assert response.status_code == 200
     data = response.json()
-    assert captured["dsl_content"] == "TRIGGER: close > ema_50"
+    assert captured["dsl_content"] == editor_dslx.strip()
     assert captured["strategy_path"] is None
     assert captured["strategy_name"] == "saved"
     assert data["strategy_name"] == "saved"
@@ -2607,12 +2701,7 @@ def test_backtest_endpoint_prefers_editor_dsl(monkeypatch, tmp_path):
 
 
 def test_backtest_endpoint_forwards_signal_days(monkeypatch, tmp_path):
-    strategies_dir = tmp_path / "strategies"
-    strategies_dir.mkdir()
-    (strategies_dir / "age.dsl").write_text(
-        "MAX_DAYS: 12\nTRIGGER: close > ema_20\nEXIT: close < ema_20\n",
-        encoding="utf-8",
-    )
+    _write_test_dslx_catalog(monkeypatch, tmp_path, "age")
 
     fake_df = pd.DataFrame(
         [
@@ -2651,17 +2740,16 @@ def test_backtest_endpoint_forwards_signal_days(monkeypatch, tmp_path):
     assert response.status_code == 200
     data = response.json()
     assert captured["since_days"] == 30
-    assert captured["strategy_path"].replace("\\", "/").endswith("strategies/age.dsl")
+    assert (
+        captured["strategy_path"]
+        .replace("\\", "/")
+        .endswith("strategies/dslx/age.dslx")
+    )
     assert data["rows"][0]["ticker"] == "CCC.DE"
 
 
 def test_backtest_endpoint_refreshes_on_gui_request(monkeypatch, tmp_path):
-    strategies_dir = tmp_path / "strategies"
-    strategies_dir.mkdir()
-    (strategies_dir / "gui.dsl").write_text(
-        "TRIGGER: close > ema_20\nEXIT: close < ema_20\n",
-        encoding="utf-8",
-    )
+    _write_test_dslx_catalog(monkeypatch, tmp_path, "gui")
 
     fake_df = pd.DataFrame(
         [
@@ -2708,12 +2796,7 @@ def test_backtest_endpoint_refreshes_on_gui_request(monkeypatch, tmp_path):
 
 
 def test_backtest_endpoint_still_accepts_since_days_alias(monkeypatch, tmp_path):
-    strategies_dir = tmp_path / "strategies"
-    strategies_dir.mkdir()
-    (strategies_dir / "alias.dsl").write_text(
-        "MAX_DAYS: 12\nTRIGGER: close > ema_20\nEXIT: close < ema_20\n",
-        encoding="utf-8",
-    )
+    _write_test_dslx_catalog(monkeypatch, tmp_path, "alias")
 
     fake_df = pd.DataFrame(
         [

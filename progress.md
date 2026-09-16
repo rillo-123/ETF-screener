@@ -1,9 +1,145 @@
 
 # Progress
 
-## 2026-09-09 21:28:05 +02:00
+## 2026-09-16 23:05:01 +02:00
 
 - -Summary
+- Next resume point: Review the latest commit and pick up the next implementation task.
+
+## 2026-09-16 23:04:50 +02:00
+
+- Completed the DSLX target-quality and sliding-window Research milestone: complete entrystruct matching, causal observations, bounded match caching, persistent Backtester/Research settings, and DSLX-only active catalogue.
+- Tightened ha_compression_breakout for Sweden with a 6% ATR floor and EMA-20 trend-fit gate; the five-year 15%-within-30-session Research traversal measured 14/24 completed hits (58.33%), explicitly treated as a small in-sample result.
+- Hardened the milestone gate by updating archived-strategy fixtures, the expanded backtest-table browser assertion, deterministic screen contract testing, and explicit Ruff/mypy targets.
+- Milestone verification passed: 460 unit tests with 2 intentional skips, 8 Playwright tests with 2 intentional skips, plus clean Ruff, mypy, Black, Vulture, and Bandit checks.
+- Next resume point: Freeze an unseen Swedish holdout before further compression-breakout tuning, or begin the next issue.
+
+## 2026-09-15
+
+- Completed Issues-008/009: Research can select an active DSLX file whose one
+  complete `entrystruct` is the historical start trigger. The individual candle
+  chooser was removed after correcting the entry semantics; the all-candles
+  option remains. Entry matching uses causal DSLX predicates and named-universe
+  liquidity gates; actual daily closes determine target returns.
+- Exported rows include the selected file. The UI shows the entry source and
+  complete-entrystruct match count, and reports tickers missing required OHLCV.
+- Cached numeric candle fields for DSLX evaluation. A 1,250-candle synthetic
+  scan fell from about 9 seconds per ticker to under 0.6 seconds for the two
+  active files measured; focused DSLX regressions remained green.
+- Verified with focused research, DSLX, API, and browser tests, plus Ruff,
+  Black, and JavaScript syntax checks.
+
+## 2026-09-10 20:56:16 +02:00
+
+- Locked DSLX in as the only active strategy language. The dashboard/backtester
+  catalogue now loads `strategies/dslx/*.dslx`; saved single and matrix runs pass
+  DSLX files through the native DSLX backtest path. Legacy `.dsl` files moved by
+  the user remain recoverably archived under `strategies/archive`.
+- Pruned the two exact semantic duplicate DSLX files into
+  `strategies/archive/dslx`: `ha_breakout_other` (canonical
+  `ha_breakout_average`) and `ha_breakout_liquid_filtered_struct` (canonical
+  `ha_breakout_liquid_filtered`). Also archived the over-specified six-candle
+  `ha_dipfinder`; its later-period sample had only 9 complete windows and did
+  not justify its sequence complexity.
+- Reduced the active catalogue again after reviewing candle complexity and the
+  frozen evidence. Archived `ha_breakout_average`, `ha_breakout_early_days`,
+  `ha_breakout_liquid_filtered`, `ha_breakout_loose`, and
+  `ha_three_strong_men`. Added `ha_compression_breakout` as an explicitly
+  experimental two-candle compression-and-release hypothesis. A fresh frozen
+  Nasdaq-400 run measured 1,097/4,421 later complete target windows (24.8%) for
+  the new strategy, versus 20.7% for the baseline and 27.0% for `ha_breakout`.
+  Finally archived `ha_breakout_strict`: its 45/182 result (24.7%) did not
+  justify retaining a narrower version of the breakout hypothesis. The active
+  set is now the baseline plus three concise candidates; archived results remain
+  as provenance rather than current recommendations.
+- Preserved the fresh frozen artifacts under
+  `F:/ETF-screener-data/research/dslx-catalogue-v2-20260910` and generated
+  `reference/dslx-catalogue-v2-target25-review.md`. This is an exploratory
+  comparison on reused history, not out-of-sample validation.
+- Added the first DSLX position-time primitive, `position.sessions_held`, with
+  the next-open entry candle counted as trading session 1. Combined exit
+  predicates can now express take-profit, breakdown, or timeout in one candle,
+  and nested position-relative target branches retain their target fill price.
+  Added exact 30-session and combined-exit regressions.
+- Made `ha_compression_breakout` earlier and more sensitive through one
+  controlled change: its second candle now closes above the compression close
+  and EMA-20 Close instead of requiring breaks above the compression high and
+  EMA-20 High. Trend, RSI, ATR, volume, and liquidity gates are unchanged.
+- Froze and measured that sensitivity change separately under
+  `F:/ETF-screener-data/research/dslx-sensitive-v3-20260910`; generated
+  `reference/dslx-sensitive-v3-target25-review.md`. Signals increased from
+  10,717 to 20,140. For entries from 2025 onward, complete windows increased
+  from 4,421 to 8,370 and +25% net hits were 1,912/8,370 (22.8%), compared with
+  24.8% for the stricter predecessor and 20.7% for `simple_green`.
+- Corrected a weak-volume false positive identified visually on TTEK. Its latest
+  volume was 1.58x the unusually quiet preceding candle but only 55% of the
+  20-session volume EMA. `ha_compression_breakout` now requires both 1.2x
+  candle-to-candle expansion and volume at or above `volume_ema(20)`.
+- Froze the corrected rule under
+  `F:/ETF-screener-data/research/dslx-volume-aware-v4-20260910` and generated
+  `reference/dslx-volume-aware-v4-target25-review.md`. It produced 13,996
+  full-history signals; later entries reached +25% net in 1,393/6,064 complete
+  windows (23.0%) with median hit day 14. TTEK no longer matches.
+- The next live run returned zero hits. Began a read-only comparison of the full
+  20-session volume floor against a softer 75% floor and no floor, then stopped
+  that diagnostic immediately when the user asked to pause. Resume from that
+  comparison; no additional strategy change has been made.
+- Reworked the Backtester controls around saved DSLX selection versus the DSLX
+  editor draft and removed the obsolete split Entry/Exit DSL controls.
+- Changed the frozen target evaluator from one calendar month to exactly 30
+  trading sessions and added boundary, incomplete-window, and written-exit
+  regressions. The generated report is `reference/dslx-target25-review.md`.
+- In the post-2024 frozen Nasdaq-400 sample, `ha_breakout` and
+  `ha_breakout_liquid_filtered` each produced 374 hits in 1,385 complete windows
+  (27.0%, descriptive block interval 19.5%–33.4%). The broad `simple_green`
+  baseline produced 15,931/77,028 (20.7%, 16.4%–25.1%).
+- A live saved-file smoke check confirmed `ha_breakout.dslx` reaches the active
+  endpoint directly and returns overlapping target-window metadata. The full
+  affected suite passed 192 checks with 2 intentional skips; targeted Ruff and
+  Black checks pass. Mypy is blocked only by the environment's missing
+  `pandas-stubs` package.
+
+## 2026-09-10 20:16:15 +02:00
+
+- Created `feature/backtester-target-quality` from the cached DSLX optimization
+  branch and preserved the existing working tree.
+- Replaced the first-signal-per-ticker experiment with independent overlapping
+  windows for every trigger. Each window enters at the next open, succeeds on a
+  target hit, counts as a demerit after a complete missed horizon, or remains
+  unresolved when the historical future window is incomplete.
+- Updated multi-window aggregation to weight speed by eligible records and use
+  the exact underlying hit-day and exit-return observations. Added the number
+  of contributing tickers alongside trigger and eligible-window counts.
+- Updated the table to show hits / eligible windows per ticker and revised the
+  experiment copy to explain overlapping windows.
+- Verification: 35 focused backend/API/JavaScript checks passed with one
+  intentional skip; Ruff and Black checks pass. The earlier full focused suite
+  passed 102 checks with one intentional skip before this semantic revision.
+- Stopped the initial 20-strategy Nasdaq run because it used the superseded
+  first-signal semantics; its low-level caches remain reusable.
+
+## 2026-09-09 22:04:58 +02:00
+
+- Upgraded the Backtester profit-target gauge into a one-trade-per-ticker DSLX
+  quality experiment, defaulting to a 25% target within 30 trading sessions.
+- Each ticker now uses its first historical signal, enters at the next session's
+  open, exits at the target when reached, or is marked to market at the end of
+  session 30. Incomplete forward windows are unresolved rather than failures.
+- Added strategy-level target probability, a Wilson 95% confidence interval,
+  speed score, median hit day, hits/eligible sample size, unresolved count, and
+  average fixed-horizon exit return. The UI includes comparison rows for every
+  selected strategy and per-ticker Hit/Miss details.
+- Bumped the strategy-evaluation cache version so old multi-signal target
+  outcomes cannot be reused under the new semantics.
+- Focused verification: 22 backend/API/JavaScript checks passed with one
+  intentional skip; the three outcome-semantic regressions pass. Targeted Ruff,
+  mypy, Black, and JavaScript syntax checks pass.
+- No commit or push was performed.
+
+## 2026-09-09 21:28:05 +02:00
+
+- Milestone `1a1f7f5` was committed and pushed using the completed validation
+  checkpoint; tests were intentionally not rerun by the milestone workflow.
 - Next resume point: Review the latest commit and pick up the next implementation task.
 
 ## 2026-09-09 21:20:00 +0200

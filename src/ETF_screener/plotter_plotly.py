@@ -448,9 +448,7 @@ class InteractivePlotter:
             return np.zeros(length, dtype=bool)
 
         try:
-            result = eval(
-                normalized_expr, {"__builtins__": {}}, lane_masks
-            )
+            result = eval(normalized_expr, {"__builtins__": {}}, lane_masks)
         except Exception:
             return None
 

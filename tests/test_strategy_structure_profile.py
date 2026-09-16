@@ -4,7 +4,7 @@ from ETF_screener.dsl_parser import parse_strategy_structure_profile
 
 
 def _strategy_text(name: str) -> str:
-    return (Path("strategies") / f"{name}.dsl").read_text(encoding="utf-8")
+    return (Path("strategies/archive") / f"{name}.dsl").read_text(encoding="utf-8")
 
 
 def test_structure_profile_scores_ema_breakout_fanout_as_trend_heavy():

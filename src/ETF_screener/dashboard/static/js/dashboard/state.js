@@ -70,6 +70,7 @@ const LAST_DASHBOARD_TAB_KEY = "etf-discovery:last-dashboard-tab";
 const LAST_SCREEN_PRESET_KEY = "etf-discovery:last-screen-preset";
 const LAST_SCREEN_FILTERS_KEY = "etf-discovery:last-screen-filters";
 const LAST_PLAYBOOK_RISK_PCT_KEY = "etf-discovery:last-playbook-risk-pct";
+const LAST_BACKTEST_SETTINGS_KEY = "etf-discovery:last-backtest-settings";
 const LAST_BACKTEST_RACE_KEY = "etf-discovery:last-backtest-race";
 const LAST_BACKTEST_RACE_FUEL_KEY = "etf-discovery:last-backtest-race-fuel";
 const EMA_OVERLAY_VISIBILITY_KEY = "etf-discovery:ema-overlay-visibility";

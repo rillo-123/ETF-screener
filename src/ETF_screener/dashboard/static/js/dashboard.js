@@ -62,6 +62,7 @@ document
 // Initialize
 const dashboardReadyPromise = (async function initializeDashboard() {
   restoreChartTAParameters();
+  restoreBacktestSettings();
   const restoredStrategy = await restoreLastCompletedStrategy();
   if (restoredStrategy) {
     console.info("Restored last completed strategy", restoredStrategy);
@@ -117,6 +118,8 @@ Object.assign(window, {
   renderBacktestScatter,
   saveListEditor,
   selectBacktestStrategies,
+  setBacktestWorkspaceMode,
+  runSlidingWindowResearch,
   updateBacktestRunButtonState,
   modifyStrategy,
   refreshMarketData,

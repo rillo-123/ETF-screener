@@ -15,7 +15,7 @@ from typing import Any, Callable, Iterable, cast
 import numpy as np
 import pandas as pd
 
-from ETF_screener.slope import normalized_slope
+from ETF_screener.slope import RegressionTrend, log_regression_trend, normalized_slope
 
 
 class DSLXError(ValueError):
@@ -339,6 +339,7 @@ _IMPLICIT_CANDLE_NAMES = {
     "atr",
     "volume_ema",
     "slope",
+    "trend",
 }
 
 _ANY_STRUCT_MEMBER = "any"
@@ -1164,6 +1165,12 @@ class CandleSeries:
             self.columns = {
                 str(column).lower(): str(column) for column in self.frame.columns
             }
+        self._field_arrays = {
+            field: pd.to_numeric(
+                self.frame[self.columns[field]], errors="coerce"
+            ).to_numpy(dtype=float)
+            for field in required
+        }
         self._source_series_cache: dict[str, pd.Series] = {}
         self._indicator_series_cache: dict[tuple[str, str, int], pd.Series] = {}
         self._stoch_rsi_series_cache: dict[
@@ -1205,11 +1212,11 @@ class CandleSeries:
         return Candle(self, index)
 
     def value(self, index: int, field: str) -> float:
-        column = self.columns.get(field.lower())
-        if column is None:
+        values = self._field_arrays.get(field.lower())
+        if values is None:
             raise DSLXEvaluationError(f"Unknown candle field '{field}'")
-        value = self.frame.iloc[index][column]
-        if pd.isna(value):
+        value = values[index]
+        if np.isnan(value):
             raise InsufficientHistory(f"Candle field '{field}' is unavailable")
         return float(value)
 
@@ -1218,10 +1225,7 @@ class CandleSeries:
         normalized = source.lower()
         cached = self._source_series_cache.get(normalized)
         if cached is None:
-            cached = pd.Series(
-                [self.value(row, normalized) for row in range(len(self.frame))],
-                dtype=float,
-            )
+            cached = pd.Series(self._field_arrays[normalized], dtype=float)
             self._source_series_cache[normalized] = cached
         return cached
 
@@ -1557,6 +1561,33 @@ class Candle:
             )
         return result
 
+    @staticmethod
+    def trend(value: IndicatorValue, window: int) -> RegressionTrend:
+        """Return a causal fitted trend over t-window through the focal candle."""
+        if isinstance(window, bool) or not isinstance(window, int) or window <= 0:
+            raise DSLXEvaluationError("Trend window must be a positive integer")
+        if (
+            not isinstance(value, IndicatorValue)
+            or value._history is None
+            or value._index is None
+        ):
+            raise DSLXEvaluationError(
+                "trend requires a scalar indicator, such as ema(200)"
+            )
+        prior_index = value._index - window
+        if prior_index < 0:
+            raise InsufficientHistory(
+                f"Trend needs an indicator value {window} candles earlier"
+            )
+        result = log_regression_trend(
+            value._history.iloc[prior_index : value._index + 1].tolist()
+        )
+        if not np.isfinite(result.slope_pct) or not np.isfinite(result.r_squared):
+            raise InsufficientHistory(
+                "Regression trend is unavailable for this indicator window"
+            )
+        return result
+
     def volume_ema(self, period: int) -> IndicatorValue:
         return self.series.indicator("volume_ema", self.index, period)
 
@@ -1566,6 +1597,7 @@ class Position:
     """The open long position available only while evaluating an exit rule."""
 
     entry_price: float
+    sessions_held: int = 0
 
 
 class LambdaValue:
@@ -1617,8 +1649,9 @@ def _attribute(value: object, name: str) -> object:
             "atr",
             "volume_ema",
             "slope",
+            "trend",
         },
-        Position: {"entry_price"},
+        Position: {"entry_price", "sessions_held"},
         CandleWindow: {"all", "any", "count", "high", "low", "close", "volume"},
         ValueSequence: {"max", "min", "average"},
         IndicatorValue: {
@@ -1636,6 +1669,7 @@ def _attribute(value: object, name: str) -> object:
             "candle_under",
         },
         StochRSIValue: {"k", "d"},
+        RegressionTrend: {"slope_pct", "r_squared"},
         EMABand: {"body_within", "candle_within"},
     }
     for value_type, names in allowed.items():
@@ -1785,27 +1819,118 @@ def _match_pattern(
     return True, final_environment, pattern
 
 
+def _entry_expression_text(expression: object) -> str:
+    """Give a DSLX value a stable, readable export label."""
+    if isinstance(expression, Literal):
+        return repr(expression.value)
+    if isinstance(expression, Name):
+        return expression.value
+    if isinstance(expression, Attribute):
+        return f"{_entry_expression_text(expression.target)}.{expression.name}"
+    if isinstance(expression, Call):
+        args = ", ".join(_entry_expression_text(arg) for arg in expression.args)
+        return f"{_entry_expression_text(expression.target)}({args})"
+    if isinstance(expression, Unary):
+        return f"{expression.operator} {_entry_expression_text(expression.value)}"
+    if isinstance(expression, Binary):
+        return (
+            f"({_entry_expression_text(expression.left)} {expression.operator} "
+            f"{_entry_expression_text(expression.right)})"
+        )
+    return type(expression).__name__
+
+
+def _entry_value_expressions(expression: object) -> list[object]:
+    """Collect operands and their component values from an entry predicate."""
+    values: list[object] = []
+    seen: set[str] = set()
+
+    def visit(node: object) -> None:
+        if isinstance(node, Literal):
+            return
+        if isinstance(node, Binary):
+            if node.operator not in {"and", "or", ">", ">=", "<", "<=", "==", "!="}:
+                add(node)
+            visit(node.left)
+            visit(node.right)
+            return
+        if isinstance(node, Unary):
+            add(node)
+            visit(node.value)
+            return
+        if isinstance(node, Call):
+            add(node)
+            visit(node.target)
+            for argument in node.args:
+                visit(argument)
+            return
+        if isinstance(node, Attribute):
+            add(node)
+            visit(node.target)
+            return
+        if isinstance(node, Name):
+            if node.value in _IMPLICIT_CANDLE_NAMES and node.value not in {
+                "previous",
+                "window",
+                "within_ema_band",
+                "ema",
+                "sma",
+                "rsi",
+                "stoch_rsi",
+                "atr",
+                "volume_ema",
+                "slope",
+                "trend",
+            }:
+                add(node)
+            return
+        if isinstance(node, Lambda):
+            visit(node.body)
+
+    def add(node: object) -> None:
+        label = _entry_expression_text(node)
+        if label not in seen:
+            seen.add(label)
+            values.append(node)
+
+    visit(expression)
+    return values
+
+
 def _structured_take_profit_fill_price(
     strategy: Strategy, environment: dict[str, object]
 ) -> float | None:
     """Recognize a position-relative target in a matched exit candle predicate."""
-    definitions = {item.name: item for item in strategy.candle_definitions}
-    for name in reversed(strategy.exit_struct or ()):
-        if name == _ANY_STRUCT_MEMBER:
-            continue
-        expression = definitions[name].condition
+
+    def matched_target(expression: object) -> float | None:
+        if isinstance(expression, Binary) and expression.operator in {"and", "or"}:
+            candidates = [
+                target
+                for branch in (expression.left, expression.right)
+                if (target := matched_target(branch)) is not None
+            ]
+            return min(candidates) if candidates else None
         if not (
             isinstance(expression, Binary)
             and expression.operator in {">", ">="}
             and "position" in _expression_names(expression.right)
         ):
-            continue
+            return None
         try:
             observed = float(cast(Any, _evaluate(expression.left, environment)))
             target = float(cast(Any, _evaluate(expression.right, environment)))
         except (DSLXEvaluationError, TypeError, ValueError):
-            continue
+            return None
         if np.isfinite(target) and observed >= target:
+            return target
+        return None
+
+    definitions = {item.name: item for item in strategy.candle_definitions}
+    for name in reversed(strategy.exit_struct or ()):
+        if name == _ANY_STRUCT_MEMBER:
+            continue
+        target = matched_target(definitions[name].condition)
+        if target is not None:
             return target
     return None
 
@@ -1815,6 +1940,69 @@ class DSLXInterpreter:
 
     def __init__(self, source: str):
         self.strategy = parse_strategy(source)
+        self.universes: tuple[UniverseDefinition, ...] = ()
+
+    @classmethod
+    def from_program(cls, source: str) -> "DSLXInterpreter":
+        """Build an entry evaluator from a complete saved DSLX program."""
+        program = parse_program(source)
+        if len(program.strategies) != 1:
+            raise DSLXSyntaxError(
+                "Research entry files must define exactly one DSLX strategy"
+            )
+        interpreter = cls.__new__(cls)
+        interpreter.strategy = program.strategies[0]
+        interpreter.universes = program.universes
+        return interpreter
+
+    def _historical_universe_mask(self, frame: pd.DataFrame) -> pd.Series:
+        """Apply named-universe liquidity at each candle without future rows."""
+        selected = pd.Series(True, index=frame.index)
+        available = {"universe.selected": selected}
+        if self.universes:
+            columns = {str(column).lower(): column for column in frame.columns}
+            close = pd.to_numeric(frame[columns["close"]], errors="coerce")
+            volume = pd.to_numeric(frame[columns["volume"]], errors="coerce")
+            turnover = (close * volume).replace([np.inf, -np.inf], np.nan)
+        for definition in self.universes:
+            source_mask = available.get(definition.source)
+            if source_mask is None:
+                raise DSLXEvaluationError(
+                    f"Universe '{definition.source}' is unavailable"
+                )
+            mask = source_mask.copy()
+            for clause in definition.liquidity:
+                if clause.metric == "avg_turnover":
+                    observed = turnover.rolling(
+                        clause.sessions, min_periods=clause.sessions
+                    ).mean()
+                elif clause.metric == "median_turnover":
+                    observed = turnover.rolling(
+                        clause.sessions, min_periods=clause.sessions
+                    ).median()
+                else:
+                    active = (volume > 0) & close.notna() & volume.notna()
+                    observed = (
+                        active.astype(float)
+                        .rolling(clause.sessions, min_periods=clause.sessions)
+                        .sum()
+                    )
+                comparisons = {
+                    ">": observed > clause.value,
+                    ">=": observed >= clause.value,
+                    "<": observed < clause.value,
+                    "<=": observed <= clause.value,
+                    "==": observed == clause.value,
+                    "!=": observed != clause.value,
+                }
+                mask &= observed.notna() & comparisons[clause.operator]
+            available[f"universe.{definition.name}"] = mask
+        result = available.get(self.strategy.source)
+        if result is None:
+            raise DSLXEvaluationError(
+                f"Universe '{self.strategy.source}' is unavailable"
+            )
+        return result
 
     def matches_entry(self, frame: pd.DataFrame, endpoint: int | None = None) -> bool:
         series = CandleSeries(frame, style=self.strategy.candle_style)
@@ -1828,6 +2016,122 @@ class DSLXInterpreter:
             )[0]
         except InsufficientHistory:
             return False
+
+    def entry_endpoints(
+        self,
+        frame: pd.DataFrame,
+        *,
+        start_endpoint: int = 0,
+    ) -> list[int]:
+        """Find historical entry candles, ignoring the live scan directive.
+
+        A single CandleSeries keeps Heikin-Ashi and indicator calculations shared
+        across endpoints while every predicate sees only its focal candle or past.
+        The complete entrystruct ends at each candidate d0, so earlier named
+        candles are bound before a later candle's predicate is evaluated.
+        """
+        series = CandleSeries(frame, style=self.strategy.candle_style)
+        universe_mask = self._historical_universe_mask(frame)
+        entry_struct = cast(tuple[str, ...], self.strategy.entry_struct)
+        matches: list[int] = []
+        for endpoint in range(max(0, start_endpoint), len(series.frame)):
+            if not bool(universe_mask.iloc[endpoint]):
+                continue
+            try:
+                matched, _environment, _pattern = _match_pattern(
+                    self.strategy, entry_struct, series, endpoint
+                )
+            except InsufficientHistory:
+                matched = False
+            if matched:
+                matches.append(endpoint)
+        return matches
+
+    def entry_observation_fields(self) -> list[tuple[str, str, str, object | None]]:
+        """List values named by the complete entrystruct, in candle order."""
+        definitions = {item.name: item for item in self.strategy.candle_definitions}
+        fields: list[tuple[str, str, str, object | None]] = []
+        used: set[str] = set()
+        for member in cast(tuple[str, ...], self.strategy.entry_struct):
+            date_column = f"entry_{member}_date"
+            fields.append((date_column, f"{member}: date", member, None))
+            if member == _ANY_STRUCT_MEMBER:
+                continue
+            for expression in _entry_value_expressions(definitions[member].condition):
+                label = _entry_expression_text(expression)
+                slug = re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")
+                base = f"entry_{member}_{slug}"
+                column = base
+                suffix = 2
+                while column in used:
+                    column = f"{base}_{suffix}"
+                    suffix += 1
+                used.add(column)
+                fields.append((column, f"{member}: {label}", member, expression))
+        if self.strategy.entry_price is not None:
+            fields.append(
+                (
+                    "entry_price_dslx",
+                    f"entrystruct at {_entry_expression_text(self.strategy.entry_price)}",
+                    cast(tuple[str, ...], self.strategy.entry_struct)[-1],
+                    self.strategy.entry_price,
+                )
+            )
+        return fields
+
+    def entry_endpoints_with_observations(
+        self, frame: pd.DataFrame, *, start_endpoint: int = 0
+    ) -> tuple[list[int], dict[int, dict[str, object]]]:
+        """Match entries and observe every referenced value at its bound candle."""
+        series = CandleSeries(frame, style=self.strategy.candle_style)
+        universe_mask = self._historical_universe_mask(frame)
+        members = cast(tuple[str, ...], self.strategy.entry_struct)
+        fields = self.entry_observation_fields()
+        matches: list[int] = []
+        observations: dict[int, dict[str, object]] = {}
+        for endpoint in range(max(0, start_endpoint), len(series.frame)):
+            if not bool(universe_mask.iloc[endpoint]):
+                continue
+            try:
+                matched, final_environment, pattern = _match_pattern(
+                    self.strategy, members, series, endpoint
+                )
+            except InsufficientHistory:
+                continue
+            if not matched:
+                continue
+            matches.append(endpoint)
+            bindings: dict[str, object] = {
+                name: candle for name, candle in pattern if name != _ANY_STRUCT_MEMBER
+            }
+            by_name = dict(pattern)
+            row: dict[str, object] = {}
+            for column, _label, member, expression in fields:
+                candle = by_name[member]
+                if expression is None:
+                    row[column] = str(
+                        pd.Timestamp(series.frame["date"].iloc[candle.index]).date()
+                    )
+                    continue
+                environment = dict(bindings)
+                environment.update(_implicit_candle_environment(candle))
+                if expression is self.strategy.entry_price:
+                    environment = final_environment
+                try:
+                    value = _evaluate(expression, environment)
+                except (DSLXEvaluationError, TypeError, ValueError, ZeroDivisionError):
+                    value = None
+                if isinstance(value, (bool, np.bool_)):
+                    row[column] = bool(value)
+                elif isinstance(value, (int, float, np.number)):
+                    numeric = float(value)
+                    row[column] = round(numeric, 8) if np.isfinite(numeric) else None
+                elif isinstance(value, str):
+                    row[column] = value
+                else:
+                    row[column] = None
+            observations[endpoint] = row
+        return matches, observations
 
     def matches_exit(self, frame: pd.DataFrame, endpoint: int | None = None) -> bool:
         if not self.strategy.exit_struct:
@@ -2075,6 +2379,10 @@ def backtest_signals(
     raw_close = pd.to_numeric(frame[close_column], errors="coerce")
     for endpoint in range(len(frame)):
         candle = series.candle_at(endpoint)
+        if position is not None:
+            position = Position(
+                position.entry_price, sessions_held=position.sessions_held + 1
+            )
         entry_environment: dict[str, object] = {"candle": candle}
         try:
             entered, entry_environment, _entry_pattern = _match_pattern(
@@ -2125,7 +2433,9 @@ def backtest_signals(
             if pd.notna(price):
                 if float(price) <= 0:
                     raise DSLXEvaluationError("entry price must be positive")
-                position = Position(float(price))
+                # The signal candle precedes the default next-open entry. On the
+                # following market candle, sessions_held is therefore 1.
+                position = Position(float(price), sessions_held=0)
                 signals.append(1)
                 entry_fill_prices.append(float(price))
             else:

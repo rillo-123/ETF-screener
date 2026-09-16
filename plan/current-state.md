@@ -2,6 +2,69 @@
 
 - -Summary
 
+- Completed the DSLX target-quality and sliding-window Research milestone: complete entrystruct matching, causal observations, bounded match caching, persistent Backtester/Research settings, and DSLX-only active catalogue.
+- Tightened ha_compression_breakout for Sweden with a 6% ATR floor and EMA-20 trend-fit gate; the five-year 15%-within-30-session Research traversal measured 14/24 completed hits (58.33%), explicitly treated as a small in-sample result.
+- Hardened the milestone gate by updating archived-strategy fixtures, the expanded backtest-table browser assertion, deterministic screen contract testing, and explicit Ruff/mypy targets.
+- Milestone verification passed: 460 unit tests with 2 intentional skips, 8 Playwright tests with 2 intentional skips, plus clean Ruff, mypy, Black, Vulture, and Bandit checks.
+
+- Sliding-window Research can now start windows from a selected active DSLX
+  file's complete `entrystruct`. Its final candle is `d0`; earlier named-candle
+  references and named-universe liquidity gates are evaluated causally. The
+  close-based target and restart rules remain the existing research rules. CSV
+  rows record the selected file, and the dashboard shows complete-entrystruct
+  match counts. The all-candles path remains available.
+- The Backtester now has a dedicated target-quality experiment. Its defaults are
+  R = 25% and N = 30 trading sessions. Every trigger starts an independent,
+  potentially overlapping window with next-open entry and target-or-horizon
+  exit. Complete misses count against the strategy; truncated future windows
+  are unresolved and excluded.
+- The headline quality value remains an interpretable target probability. A
+  separate speed score rewards earlier hits; the UI also reports Wilson 95%
+  confidence bounds, median hit day, hits/eligible, unresolved samples, and a
+  per-strategy comparison table.
+- The active backtester catalogue is DSLX-only. Legacy `.dsl` files are archived,
+  and redundant, baseline-like, or over-specified DSLX experiments are retained
+  under `strategies/archive/dslx` instead of generating live candidates. The
+  active catalogue contains the baseline, two surviving strategies, and the new
+  experimental two-candle `ha_compression_breakout` hypothesis.
+- The frozen Nasdaq-400 DSLX target study now uses exactly 30 trading sessions,
+  next-session actual-open entries, 0.15% friction per side, independent
+  overlapping signals, and three-month block-bootstrap intervals. For entries
+  from 2025 onward, `ha_breakout` reached +25% net in 374/1,385 complete windows
+  (27.0%, descriptive block interval 19.5%–33.4%); `simple_green` reached
+  15,931/77,028 (20.7%, 16.4%–25.1%). These are historical hit rates, not
+  calibrated future probabilities or an out-of-sample validation.
+- A second frozen run at
+  `F:/ETF-screener-data/research/dslx-catalogue-v2-20260910` covers the compact
+  catalogue and the new compression hypothesis. Its target report is
+  `reference/dslx-catalogue-v2-target25-review.md`; this remains exploratory
+  reuse of historical data, not a holdout result.
+- DSLX exit predicates can now read `position.sessions_held`. Age 0 is the
+  signal candle; the default next-open entry session is session 1, so
+  `position.sessions_held >= 30` exits on the thirtieth trading session.
+  Position-relative take-profit comparisons nested in a combined `||`/`&&`
+  exit retain their explicit target fill price.
+- The active compression strategy now requires an early upward close above the
+  preceding compression close and EMA-20 Close, rather than waiting for a full
+  range and EMA-20 High breakout. All milieu filters remain unchanged so the
+  sensitivity change isolates confirmation depth.
+- The frozen sensitivity run is
+  `F:/ETF-screener-data/research/dslx-sensitive-v3-20260910`, with report
+  `reference/dslx-sensitive-v3-target25-review.md`. The change nearly doubled
+  full-history signals (10,717 to 20,140). Later complete windows increased from
+  4,421 to 8,370 while the target rate declined from 24.8% to 22.8%, still above
+  the 20.7% baseline but with overlapping uncertainty intervals.
+- A live TTEK review exposed that relative volume expansion alone can pass when
+  the preceding candle is abnormally quiet. The compression strategy now also
+  requires current volume to meet or exceed its 20-session EMA; TTEK's current
+  volume was only 55% of that baseline and is correctly excluded.
+- The corrected frozen run is
+  `F:/ETF-screener-data/research/dslx-volume-aware-v4-20260910`, with report
+  `reference/dslx-volume-aware-v4-target25-review.md`. It produced 13,996
+  full-history signals and 1,393/6,064 later target hits (23.0%, median hit day
+  14), retaining more sensitivity than the first version while rejecting weak
+  absolute-volume cases.
+
 - Quality cleanup is complete. The fast optimization command is
   `./run.ps1 -Tests -Optimization`; it currently runs 26 focused regressions
   plus targeted Ruff, mypy, and Black checks in about 17 seconds.
@@ -44,7 +107,7 @@
   also passed (8 focused tests plus live configured dashboard/query checks).
   Details and operation instructions: `reference/storage-setup.md`.
 
-- Reviewed all 12 DSLX files and compared historical setups on the 42-ticker
+- Reviewed the original 12 DSLX files and compared historical setups on the 42-ticker
   Sweden Finance list using actual next-open fills and point-in-time liquidity.
   Found two exact duplicate pairs. The short warmed-up history supports only
   exploratory assessments; see `reference/dslx-performance-review.md`.

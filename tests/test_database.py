@@ -2,6 +2,7 @@
 
 import pandas as pd
 import pytest
+import sqlite3
 import tempfile
 from pathlib import Path
 
@@ -42,6 +43,24 @@ class TestETFDatabase:
     def test_database_initialization(self, temp_db):
         """Test database initializes with schema."""
         assert temp_db.db_path.exists()
+
+    def test_existing_market_table_adds_revision_column(self, tmp_path):
+        db_path = tmp_path / "legacy.db"
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "CREATE TABLE etf_data (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "ticker TEXT NOT NULL, date TEXT NOT NULL, open REAL, high REAL, "
+                "low REAL, close REAL, volume INTEGER, UNIQUE(ticker, date))"
+            )
+            conn.execute(
+                "INSERT INTO etf_data (ticker, date, close) VALUES (?, ?, ?)",
+                ("OLD", "2024-01-01", 100.0),
+            )
+        db = ETFDatabase(db_path=str(db_path))
+        try:
+            assert db.get_ticker_market_revisions()["OLD"].endswith(":0")
+        finally:
+            db.close()
 
     def test_insert_dataframe(self, temp_db, sample_data):
         """Test inserting DataFrame."""
@@ -98,6 +117,23 @@ class TestETFDatabase:
         assert latest is not None
         # Latest date should be 59 days after first date (2024-01-01 + 59 days = 2024-02-29)
         assert latest == sample_data["Date"].max().strftime("%Y-%m-%d")
+
+    def test_market_revision_changes_for_same_date_ohlcv_correction(
+        self, temp_db, sample_data
+    ):
+        temp_db.insert_dataframe(sample_data, "TEST")
+        original = temp_db.get_ticker_market_revisions()["TEST"]
+        temp_db.insert_dataframe(sample_data.iloc[:1], "TEST")
+        assert temp_db.get_ticker_market_revisions()["TEST"] == original
+
+        corrected = sample_data.iloc[:1].copy()
+        corrected.loc[corrected.index[0], "Close"] += 2
+        temp_db.insert_dataframe(corrected, "TEST")
+
+        assert temp_db.get_latest_date("TEST") == sample_data["Date"].max().strftime(
+            "%Y-%m-%d"
+        )
+        assert temp_db.get_ticker_market_revisions()["TEST"] != original
 
     def test_query_by_volume(self, temp_db):
         """Test volume-based querying."""

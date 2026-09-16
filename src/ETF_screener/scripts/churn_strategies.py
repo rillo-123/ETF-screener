@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Dict, List
 
 BLACKLIST_PATH = Path("config") / "blacklist.json"
-STRATEGY_EVAL_CACHE_VERSION = "strategy_eval_v7"
+STRATEGY_EVAL_CACHE_VERSION = "strategy_eval_v9"
 logger = logging.getLogger(__name__)
 
 
@@ -721,13 +721,20 @@ def _load_strategy_specs(
     strategy_name: str | None = None,
     require_exit: bool = True,
 ):
-    """Build runnable strategy specs from a saved DSL path or direct scripts."""
+    """Build runnable strategy specs from a saved DSLX path or direct content."""
     strategies = []
     missing_exit_names: list[str] = []
 
     if strategy_path:
         path = Path(strategy_path)
         if path.is_file():
+            if path.suffix.lower() == ".dslx":
+                return _load_strategy_specs(
+                    backtester,
+                    dsl_content=path.read_text(encoding="utf-8-sig"),
+                    strategy_name=strategy_name or path.stem,
+                    require_exit=require_exit,
+                )
             res = load_dsl_file(path)
             if res.get("has_valid_exit", False):
                 strategies.append(
@@ -1089,7 +1096,22 @@ def evaluate_strategies(
                     "Target Hit Rate (%)": target_stats.get("target_hit_rate_pct"),
                     "Target Entries": target_stats.get("target_entries"),
                     "Target Hits": target_stats.get("target_hits"),
+                    "Target Speed Score (%)": target_stats.get(
+                        "target_speed_score_pct"
+                    ),
                     "Target Median Days": target_stats.get("target_median_days"),
+                    "Target Days To Hit": target_stats.get("target_days_to_hit"),
+                    "Target Exit Return (%)": target_stats.get(
+                        "target_exit_return_pct"
+                    ),
+                    "Target Hit Days": target_stats.get("target_hit_days"),
+                    "Target Exit Returns (%)": target_stats.get(
+                        "target_exit_returns_pct"
+                    ),
+                    "Target Signal Count": target_stats.get("target_signal_count"),
+                    "Target Unresolved Entries": target_stats.get(
+                        "target_unresolved_entries"
+                    ),
                     "df": df,
                 }
             )
@@ -1104,7 +1126,12 @@ def evaluate_strategies(
         * (summary_df["Sharpe"] + 1)
         / ((1 + summary_df["Trades"] / 100.0) * (1 + summary_df["Max DD (%)"] / 10.0))
     )
-    if since_days is not None:
+    if target_return_pct is not None and target_horizon_days is not None:
+        summary_df = summary_df.sort_values(
+            by=["Target Hit Rate (%)", "Target Speed Score (%)", "Quality Score"],
+            ascending=[False, False, False],
+        )
+    elif since_days is not None:
         summary_df = summary_df.sort_values(
             by=["Days Since Entry", "Quality Score"], ascending=[True, False]
         )

@@ -10,24 +10,66 @@ from ETF_screener.backtester import (
 )
 
 
-def test_profit_target_outcomes_uses_future_highs_and_excludes_incomplete_windows():
+def test_profit_target_outcomes_starts_overlapping_window_for_every_signal():
     frame = pd.DataFrame(
         {
-            "Close": [100.0, 101.0, 104.0, 100.0, 100.0],
-            "High": [101.0, 103.0, 106.0, 102.0, 101.0],
-            "signal": [1, 0, 1, 0, 1],
+            "Open": [90.0, 100.0, 120.0, 100.0, 100.0, 100.0],
+            "Close": [95.0, 105.0, 120.0, 100.0, 90.0, 80.0],
+            "High": [99.0, 110.0, 126.0, 110.0, 110.0, 110.0],
+            "signal": [1, 1, 0, 0, 1, 0],
         }
     )
 
-    outcomes = profit_target_outcomes(frame, target_return_pct=5.0, horizon_days=2)
+    outcomes = profit_target_outcomes(frame, target_return_pct=25.0, horizon_days=3)
 
     assert outcomes == {
+        "target_signal_count": 3,
         "target_entries": 2,
         "target_hits": 1,
         "target_hit_rate_pct": 50.0,
+        "target_speed_score_pct": 33.33,
         "target_median_days": 2.0,
+        "target_days_to_hit": 2.0,
+        "target_exit_return_pct": 0.0,
         "target_unresolved_entries": 1,
+        "target_hit_days": [2],
+        "target_exit_returns_pct": [25.0, -25.0],
     }
+
+
+def test_profit_target_outcomes_marks_each_incomplete_trade_unresolved():
+    frame = pd.DataFrame(
+        {
+            "Open": [100.0] * 5,
+            "Close": [100.0] * 5,
+            "High": [100.0] * 5,
+            "signal": [0, 0, 0, 1, 1],
+        }
+    )
+
+    outcomes = profit_target_outcomes(frame, target_return_pct=25.0, horizon_days=2)
+
+    assert outcomes["target_entries"] == 0
+    assert outcomes["target_hits"] == 0
+    assert outcomes["target_unresolved_entries"] == 2
+
+
+def test_profit_target_outcomes_marks_miss_to_market_on_final_session():
+    frame = pd.DataFrame(
+        {
+            "Open": [90.0, 100.0, 102.0],
+            "Close": [95.0, 103.0, 110.0],
+            "High": [99.0, 110.0, 120.0],
+            "signal": [1, 0, 0],
+        }
+    )
+
+    outcomes = profit_target_outcomes(frame, target_return_pct=25.0, horizon_days=2)
+
+    assert outcomes["target_entries"] == 1
+    assert outcomes["target_hits"] == 0
+    assert outcomes["target_speed_score_pct"] == 0.0
+    assert outcomes["target_exit_return_pct"] == 10.0
 
 
 @pytest.fixture

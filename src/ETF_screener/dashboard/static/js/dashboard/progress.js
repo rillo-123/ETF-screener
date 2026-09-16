@@ -177,6 +177,32 @@ function applyJobProgressSnapshot(snapshot, expectedJob = navScanProgressJob) {
       globalWorking: active && phase !== "done" && phase !== "failed",
     });
   }
+  if (job === "sliding-window-research") {
+    const phaseLabels = {
+      "resolving-universe": "Resolving universe",
+      "loading-data": "Loading data",
+      "scanning-windows": "Scanning windows",
+      "preparing-csv": "Preparing CSV",
+      done: "Complete",
+      failed: "Failed",
+    };
+    const phasePctValue = Number(snapshot.payload?.phase_pct);
+    const phasePct = Number.isFinite(phasePctValue) ? phasePctValue : pct;
+    if (typeof updateSlidingWindowLiveCounters === "function" && snapshot.payload) {
+      updateSlidingWindowLiveCounters(snapshot.payload);
+    }
+    setNavScanProgress({
+      show: true,
+      contextLabel: phaseLabels[phase] || "Research",
+      contextText: text,
+      contextPct: phasePct,
+      contextWorking: active && !terminal,
+      globalLabel: "Overall progress",
+      globalText: text,
+      globalPct: pct,
+      globalWorking: active && !terminal,
+    });
+  }
   return !active && terminal;
 }
 

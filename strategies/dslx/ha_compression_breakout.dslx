@@ -1,0 +1,49 @@
+universe liquid_selected {
+  from universe.selected
+  require liquidity {
+    avg_turnover(20) >= 1_000_000
+    median_turnover(20) >= 500_000
+    active_sessions(20) >= 20
+  }
+}
+
+strategy ha_compression_breakout {
+  source universe.liquid_selected
+  candles timeframe "1d" as heikin_ashi
+  scan latest
+
+  # A quiet candle supplies the setup. The breakout must combine an upward
+  # release with high volatility and a clean, established EMA-20 trend.
+  candle compression {
+    when =>
+      body_length <= atr(14) * 0.6
+      && close > ema("close", 200)
+      && ema("close", 200).slope > 0
+  }
+
+  candle breakout {
+    when =>
+      is_green
+      && close > compression.close
+      && close > ema("close", 20)
+      && rsi(14) > 50
+      && rsi(14).slope > 0
+      && atr(14) / close >= 0.06
+      && trend(ema("close", 20), 20).r_squared >= 0.92
+      && volume > compression.volume * 1.5
+      && volume >= volume_ema(20)
+  }
+
+  candle breakdown { when => close < ema("low", 20) }
+
+  entrystruct {
+    compression
+    breakout
+    at breakout.close
+  }
+
+  exitstruct { breakdown }
+}
+
+let matches = ha_compression_breakout.run()
+matches.show()

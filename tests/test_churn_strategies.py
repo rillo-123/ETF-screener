@@ -104,7 +104,7 @@ def test_compact_dsl_days_includes_boundary_and_excludes_older_signal():
 
 def test_ema_breakout_fanout_strategy_requires_widening_gaps():
     bt = Backtester()
-    strategy_path = "strategies/ema_breakout_fanout.dsl"
+    strategy_path = "strategies/archive/ema_breakout_fanout.dsl"
     with open(strategy_path, "r", encoding="utf-8") as handle:
         parsed = parse_dsl_content(handle.read())
 
@@ -142,7 +142,7 @@ def test_ema_breakout_fanout_strategy_requires_widening_gaps():
 
 def test_supertrend_red_to_green_ema50_crossup_strategy_triggers_on_crossup():
     bt = Backtester()
-    strategy_path = Path("strategies/supertrend_red_to_green_ema50_crossup.dsl")
+    strategy_path = Path("strategies/archive/supertrend_red_to_green_ema50_crossup.dsl")
     parsed = parse_dsl_content(strategy_path.read_text(encoding="utf-8"))
 
     dates = pd.date_range(start="2024-01-01", periods=10)
@@ -188,7 +188,9 @@ def test_supertrend_red_to_green_ema50_crossup_strategy_triggers_on_crossup():
 
 def test_supertrend_st_crossdown_ema50_slope_turnup_strategy_triggers_on_ema50_slope_flip():
     bt = Backtester()
-    strategy_path = Path("strategies/supertrend_st_crossdown_ema50_slope_turnup.dsl")
+    strategy_path = Path(
+        "strategies/archive/supertrend_st_crossdown_ema50_slope_turnup.dsl"
+    )
     parsed = parse_dsl_content(strategy_path.read_text(encoding="utf-8"))
 
     dates = pd.date_range(start="2024-01-01", periods=8)
@@ -223,7 +225,7 @@ def test_supertrend_st_crossdown_ema50_slope_turnup_strategy_triggers_on_ema50_s
 
 def test_avwap_ema20_pullback_reversal_strategy_triggers_on_bullish_reclaim():
     bt = Backtester()
-    strategy_path = Path("strategies/avwap_ema20_pullback_reversal.dsl")
+    strategy_path = Path("strategies/archive/avwap_ema20_pullback_reversal.dsl")
     parsed = parse_dsl_content(strategy_path.read_text(encoding="utf-8"))
 
     assert parsed["max_days"] == 10
@@ -265,7 +267,9 @@ def test_avwap_ema20_pullback_reversal_strategy_triggers_on_bullish_reclaim():
 
 def test_epi_a_st_fanout_phase_flags_jan_13_2026():
     bt = Backtester()
-    with open("strategies/epi_a_st_fanout_phase.dsl", "r", encoding="utf-8") as handle:
+    with open(
+        "strategies/archive/epi_a_st_fanout_phase.dsl", "r", encoding="utf-8"
+    ) as handle:
         parsed = parse_dsl_content(handle.read())
 
     fixture_path = Path("data/parquet/epi-a.st_data.parquet")

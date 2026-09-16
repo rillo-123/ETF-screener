@@ -196,6 +196,32 @@ Normalization removes constant price/currency scaling; it does not normalize
 volatility. For RSI and other oscillators, this is relative percent change in
 the oscillator value, not an absolute change in oscillator points.
 
+### Fitted indicator trend
+
+Use `trend(indicator, window)` when both trend direction and consistency matter:
+
+```dsl
+candle established_trend {
+  when => trend(ema(20), 20).slope_pct > 0.10 && trend(ema(20), 20).r_squared > 0.70
+}
+```
+
+This fits `log(indicator)` against the trading-session index using every value
+from `t-window` through `t`. `slope_pct` is the fitted compounded percentage
+change per session, calculated as `100 * (exp(beta) - 1)`. `r_squared` is from
+0 to 1 and measures how closely the values follow that fitted trend; a flat
+series is explicitly defined as slope `0` with R² `1`.
+
+The fit is trailing and causal: it never uses candles after the focal candle.
+The window must be a positive integer, all fitted indicator values must be
+finite and positive, and enough history must exist. Otherwise the predicate
+does not match. Constant price scaling does not change either measurement.
+
+These three forms are intentionally different: `ema(20).slope` is the legacy
+one-candle absolute price change, `slope(ema(20), 10)` is normalized endpoint
+change averaged across ten sessions, and `trend(ema(20), 10)` is a log-linear
+fit through all eleven observations.
+
 The legacy `indicator.slope` property still returns its one-candle absolute
 change. Existing strategies are not automatically converted. Scheduling and
 refresh frequency are unchanged.

@@ -12,6 +12,7 @@ from ETF_screener.dslx import (
     parse_program,
     parse_strategy,
 )
+from ETF_screener.slope import log_regression_trend
 
 
 def _candles() -> pd.DataFrame:
@@ -149,6 +150,53 @@ def test_dslx_structured_exit_can_reference_open_position_and_set_fill_price():
     assert signals["signal"].tolist() == [1, -1, 0]
     assert signals["entry_fill_price"].iloc[0] == pytest.approx(100.0)
     assert signals["exit_fill_price"].iloc[1] == pytest.approx(103.0)
+
+
+def test_dslx_position_counts_trading_sessions_from_next_open_entry():
+    frame = pd.DataFrame(
+        {
+            "Open": [100.0] * 32,
+            "High": [101.0] * 32,
+            "Low": [99.0] * 32,
+            "Close": [100.0] + [101.0] * 31,
+            "Volume": [1_000.0] * 32,
+        }
+    )
+
+    signals = backtest_signals(
+        _strategy("timeout", "close == 100", "position.sessions_held >= 30"),
+        frame,
+    )
+
+    assert signals["signal"].iloc[0] == 1
+    assert signals["exit_condition"].iloc[29] == np.False_
+    assert signals["exit_condition"].iloc[30] == np.True_
+    assert signals["signal"].iloc[30] == -1
+
+
+def test_dslx_combined_exit_preserves_position_target_fill():
+    frame = pd.DataFrame(
+        {
+            "Open": [100.0] * 32,
+            "High": [101.0] * 5 + [126.0] + [101.0] * 26,
+            "Low": [99.0] * 32,
+            "Close": [100.0] + [101.0] * 31,
+            "Volume": [1_000.0] * 32,
+        }
+    )
+
+    signals = backtest_signals(
+        _strategy(
+            "combined_exit",
+            "close == 100",
+            "high >= position.entry_price * 1.25 "
+            "|| close < 90 || position.sessions_held >= 30",
+        ),
+        frame,
+    )
+
+    assert signals["signal"].iloc[5] == -1
+    assert signals["exit_fill_price"].iloc[5] == pytest.approx(125.0)
 
 
 def test_dslx_named_candle_structs_define_consecutive_pattern_order():
@@ -670,6 +718,45 @@ def test_normalized_slope_dsl_and_no_lookahead():
         _strategy("explicit", "entry_signal.slope(entry_signal.ema(5), 3) > 0")
     )
     assert explicit.matches_entry(frame)
+
+
+def test_regression_trend_dsl_matches_shared_helper_and_has_no_lookahead():
+    frame = _candles()
+    candle = CandleSeries(frame).last
+    indicator = candle.ema(5)
+    expected = log_regression_trend(
+        indicator._history.iloc[indicator._index - 10 : indicator._index + 1]
+    )
+
+    actual = candle.trend(indicator, 10)
+
+    assert actual.slope_pct == pytest.approx(expected.slope_pct)
+    assert actual.r_squared == pytest.approx(expected.r_squared)
+    scaled = frame.copy()
+    scaled[["Open", "High", "Low", "Close"]] *= 100
+    scaled_candle = CandleSeries(scaled).last
+    scaled_trend = scaled_candle.trend(scaled_candle.ema(5), 10)
+    assert scaled_trend.slope_pct == pytest.approx(actual.slope_pct)
+    assert scaled_trend.r_squared == pytest.approx(actual.r_squared)
+    source = _strategy(
+        "fitted", "trend(ema(5), 10).slope_pct > 0 && trend(ema(5), 10).r_squared > 0"
+    )
+    interpreter = DSLXInterpreter(source)
+    assert interpreter.matches_entry(frame)
+    changed_future = frame.copy()
+    changed_future.loc[25:, ["Open", "High", "Low", "Close"]] *= 10000
+    assert interpreter.matches_entry(
+        changed_future, endpoint=24
+    ) == interpreter.matches_entry(frame, endpoint=24)
+    assert not interpreter.matches_entry(frame.iloc[:14])
+
+
+def test_regression_trend_rejects_invalid_window_and_requires_indicator():
+    candle = CandleSeries(_candles()).last
+    with pytest.raises(DSLXEvaluationError, match="positive integer"):
+        candle.trend(candle.ema(5), 0)
+    with pytest.raises(DSLXEvaluationError, match="scalar indicator"):
+        candle.trend(100, 10)
 
 
 @pytest.mark.parametrize("window", [0, -1, 1.5, True])

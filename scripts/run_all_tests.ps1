@@ -255,8 +255,11 @@ try {
         
         $pythonFiles = Get-ChildItem -LiteralPath $srcRoot -Recurse -Filter "*.py" | Select-Object -ExpandProperty FullName
         if ($pythonFiles) {
-            $ruffTargets = if ($Optimization) { $optimizationQualityTargets } else { @($srcRoot) }
-            & $python -m ruff check @ruffTargets --statistics
+            if ($Optimization) {
+                & $python -m ruff check @optimizationQualityTargets --statistics
+            } else {
+                & $python -m ruff check $srcRoot --statistics
+            }
             if ($LASTEXITCODE -ne 0) {
                 $failedTests += "ruff"
                 Write-Host "[WARN] Ruff found issues" -ForegroundColor $Yellow
@@ -272,8 +275,11 @@ try {
     if ($Full -or $Mypy -or $Optimization) {
         Start-Section -Name "Running Mypy Type Checker" -Label "Running Mypy Type Checker..."
         
-        $mypyTargets = if ($Optimization) { $optimizationSourceTargets } else { @($packageRoot) }
-        & $python -m mypy @mypyTargets --ignore-missing-imports --no-error-summary 2>&1
+        if ($Optimization) {
+            & $python -m mypy @optimizationSourceTargets --ignore-missing-imports --no-error-summary 2>&1
+        } else {
+            & $python -m mypy $packageRoot --ignore-missing-imports --no-error-summary 2>&1
+        }
         if ($LASTEXITCODE -eq 0) {
             Write-Host "[OK] No type errors found" -ForegroundColor $Green
         } else {

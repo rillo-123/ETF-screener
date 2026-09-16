@@ -2,6 +2,18 @@
 
 - -NextResumePoint
 
+- DSLX is the only active strategy language. Canonical strategies live in
+  `strategies/dslx`; legacy `.dsl` files and proven DSLX duplicates belong in
+  `strategies/archive` and must not appear in active backtester catalogues.
+- Target-quality evaluation treats every DSLX entry trigger as an independent,
+  potentially overlapping window. Complete horizon misses are demerits;
+  end-of-history windows without complete follow-up are unresolved.
+- DSLX holding time is measured in trading sessions. The signal candle has
+  `position.sessions_held == 0`; the default next-open entry candle is session
+  1, and a 30-session timeout fires when `position.sessions_held >= 30`.
+
+- -NextResumePoint
+
 - Keep machine-specific USB paths in ignored `config/paths.local.json`. Do not
   silently create replacement storage when the configured USB is unavailable.
 - Keep canonical price files separate from bounded regenerable caches; default

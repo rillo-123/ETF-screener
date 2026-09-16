@@ -10,6 +10,73 @@ function setBacktestSourceMode(mode) {
   }
   syncBacktestRaceLanesToCurrentSelection();
   updateBacktestRunButtonState();
+  persistBacktestSettings();
+}
+
+function persistBacktestSettings() {
+  const existing = readSavedBacktestSettings();
+  const targetReturn = document.getElementById("bt-target-return-pct");
+  const targetHorizon = document.getElementById("bt-target-horizon-days");
+  const researchHistory = document.getElementById("research-history-years");
+  const researchEntry = document.getElementById("research-entry-strategy");
+  const strategyCheckboxes = Array.from(document.querySelectorAll(".backtest-strategy-checkbox"));
+  const entryCatalogueLoaded = Boolean(researchEntry && researchEntry.options && researchEntry.options.length > 1);
+  writeSavedBacktestSettings({
+    target_return_pct: String(targetReturn?.value ?? "25"),
+    target_horizon_days: String(targetHorizon?.value ?? "30"),
+    research_history_years: String(researchHistory?.value || "5"),
+    research_entry_strategy: entryCatalogueLoaded
+      ? String(researchEntry.value || "")
+      : String(researchEntry?.value || existing.research_entry_strategy || ""),
+    workspace_mode: typeof backtestWorkspaceMode === "string" ? backtestWorkspaceMode : "backtest",
+    source_mode: backtestSourceMode,
+    selected_strategies: strategyCheckboxes.length > 0
+      ? strategyCheckboxes.filter((input) => Boolean(input.checked)).map((input) => String(input.value))
+      : (Array.isArray(existing.selected_strategies) ? existing.selected_strategies : []),
+  });
+}
+
+function restoreBacktestSettings() {
+  const saved = readSavedBacktestSettings();
+  const setValidNumber = (id, value, minimum, integer = false) => {
+    const node = document.getElementById(id);
+    const numeric = Number(value);
+    if (!node || !Number.isFinite(numeric) || numeric < minimum) return;
+    node.value = String(integer ? Math.floor(numeric) : numeric);
+  };
+  setValidNumber("bt-target-return-pct", saved.target_return_pct, 0.1);
+  setValidNumber("bt-target-horizon-days", saved.target_horizon_days, 1, true);
+
+  const history = document.getElementById("research-history-years");
+  if (history && ["1", "3", "5", "all"].includes(String(saved.research_history_years))) {
+    history.value = String(saved.research_history_years);
+  }
+
+  if (Array.isArray(saved.selected_strategies)) {
+    const selected = new Set(saved.selected_strategies.map(String));
+    document.querySelectorAll(".backtest-strategy-checkbox").forEach((input) => {
+      input.checked = selected.has(String(input.value));
+    });
+  }
+
+  ["bt-target-return-pct", "bt-target-horizon-days"].forEach((id) => {
+    const node = document.getElementById(id);
+    if (node && node.dataset.stickyBound !== "1") {
+      node.dataset.stickyBound = "1";
+      node.addEventListener("input", persistBacktestSettings);
+      node.addEventListener("change", persistBacktestSettings);
+    }
+  });
+  ["research-history-years", "research-entry-strategy"].forEach((id) => {
+    const node = document.getElementById(id);
+    if (node && node.dataset.stickyBound !== "1") {
+      node.dataset.stickyBound = "1";
+      node.addEventListener("change", persistBacktestSettings);
+    }
+  });
+
+  setBacktestSourceMode(saved.source_mode === "editor" ? "editor" : "saved");
+  setBacktestWorkspaceMode(saved.workspace_mode === "research" ? "research" : "backtest");
 }
 
 function getBacktestSignalDays() {
@@ -69,7 +136,7 @@ function getBacktestRunReadiness() {
   }
 
   if (getBacktestSelectedStrategies().length === 0) {
-    return { ready: false, reason: "Select at least one saved strategy" };
+    return { ready: false, reason: "Select at least one saved DSLX strategy" };
   }
 
   const universeParams = getUniverseFilterParams();
@@ -82,6 +149,9 @@ function getBacktestRunReadiness() {
 }
 
 function updateBacktestRunButtonState() {
+  if (typeof updateResearchRunButtonState === "function") {
+    updateResearchRunButtonState();
+  }
   const runBtn = document.getElementById("backtest-run-btn");
   if (!runBtn || runBtn.dataset.running === "1") {
     return;
@@ -120,6 +190,7 @@ function handleBacktestStrategyChooserChange() {
   }
   syncBacktestRaceLanesToCurrentSelection();
   updateBacktestRunButtonState();
+  persistBacktestSettings();
 }
 
 function bindBacktestStrategyChooserControls() {
@@ -154,15 +225,15 @@ async function loadBacktestMetrics({ restartRace = false } = {}) {
   const signalDays = getBacktestSignalDays();
   const targetReturnInput = document.getElementById("bt-target-return-pct");
   const targetHorizonInput = document.getElementById("bt-target-horizon-days");
-  const targetReturnPct = Number(targetReturnInput?.value ?? 3);
-  const targetHorizonDays = Number(targetHorizonInput?.value ?? 10);
+  const targetReturnPct = Number(targetReturnInput?.value ?? 25);
+  const targetHorizonDays = Number(targetHorizonInput?.value ?? 30);
   if (!(targetReturnPct > 0) || !(targetHorizonDays >= 1)) {
     setBacktestEmptyState("Set a positive profit target and at least one trading day.");
     return;
   }
 
   if (backtestSourceMode === "saved" && !activeSavedStrategy) {
-    setBacktestEmptyState("Select a saved strategy first, then open Backtester to score it.");
+    setBacktestEmptyState("Select a saved DSLX strategy first, then run the backtest.");
     return;
   }
   if (!tickerUniverseExplicitlyChosen) {
@@ -326,7 +397,7 @@ async function loadBacktestMetrics({ restartRace = false } = {}) {
     document.getElementById("bt-strategy").textContent =
       data.source_type === "saved_matrix"
         ? `${Number(data.summary?.strategy_count || effectiveStrategies.length || 0)} strategies`
-        : `${data.strategy_name || strategyName || "Editor Draft"} (${data.source_type === "editor" ? "Editor Draft" : "Saved Strategy"})`;
+        : `${data.strategy_name || strategyName || "Editor Draft"} (${data.source_type === "editor" ? "Editor Draft" : "Saved DSLX"})`;
     document.getElementById("bt-count").textContent = String(data.summary?.count || 0);
     document.getElementById("bt-best-quality").textContent = Number(data.summary?.best_quality || 0).toFixed(2);
     document.getElementById("bt-avg-return").textContent = `${Number(data.summary?.avg_return || 0).toFixed(2)}%`;
@@ -341,12 +412,37 @@ async function loadBacktestMetrics({ restartRace = false } = {}) {
     document.getElementById("bt-avg-sharpe").textContent = Number(data.summary?.avg_sharpe || 0).toFixed(2);
     const targetLabel = document.getElementById("bt-target-hit-label");
     const targetRate = document.getElementById("bt-target-hit-rate");
+    const targetSpeed = document.getElementById("bt-target-speed-score");
+    const targetMedianDays = document.getElementById("bt-target-median-days");
+    const targetSample = document.getElementById("bt-target-sample");
     if (targetLabel) targetLabel.textContent = `${targetReturnPct.toFixed(1)}% in ${Math.floor(targetHorizonDays)}d`;
     if (targetRate) {
       const rate = Number(data.summary?.target_hit_rate_pct);
       const entries = Number(data.summary?.target_entries || 0);
       targetRate.textContent = Number.isFinite(rate) && entries > 0 ? `${rate.toFixed(1)}%` : "—";
-      targetRate.title = `${Number(data.summary?.target_hits || 0)} of ${entries} eligible entries reached the target`;
+      const low = Number(data.summary?.target_confidence_low_pct);
+      const high = Number(data.summary?.target_confidence_high_pct);
+      const interval = Number.isFinite(low) && Number.isFinite(high)
+        ? `; 95% confidence interval ${low.toFixed(1)}%–${high.toFixed(1)}%`
+        : "";
+      targetRate.title = `${Number(data.summary?.target_hits || 0)} of ${entries} eligible trigger windows reached the target${interval}`;
+    }
+    if (targetSpeed) {
+      const speed = Number(data.summary?.target_speed_score_pct);
+      targetSpeed.textContent = Number.isFinite(speed) && Number(data.summary?.target_entries || 0) > 0
+        ? speed.toFixed(1)
+        : "—";
+      targetSpeed.title = "100 means an immediate hit; later hits contribute progressively less; misses contribute zero.";
+    }
+    if (targetMedianDays) {
+      const medianDays = Number(data.summary?.target_median_days);
+      targetMedianDays.textContent = Number.isFinite(medianDays) && medianDays > 0
+        ? `${medianDays.toFixed(1)}d`
+        : "—";
+    }
+    if (targetSample) {
+      targetSample.textContent = `${Number(data.summary?.target_entries || 0)} / ${Number(data.summary?.target_unresolved_entries || 0)}`;
+      targetSample.title = "Eligible trigger windows / signals without a complete future window";
     }
     setBacktestStructureData({
       summaries: data.strategy_summaries,
@@ -414,6 +510,7 @@ async function loadBacktestMetrics({ restartRace = false } = {}) {
     renderBacktestBehaviorRadar();
 
     document.getElementById("backtest-empty").classList.add("hidden");
+    content.dataset.hasResults = "1";
     content.classList.remove("hidden");
     if (btProgressInterval) clearInterval(btProgressInterval);
     btProgressInterval = null;

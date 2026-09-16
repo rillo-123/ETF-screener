@@ -37,14 +37,14 @@ def profit_target_outcomes(
     target_return_pct: float,
     horizon_days: int,
     entry_price_multiplier: float = 1.0,
-) -> dict[str, float | int]:
-    """Measure whether entry conditions reach a return target within a horizon.
+) -> dict[str, object]:
+    """Score every signal as an independent next-open fixed-horizon record.
 
-    Entries use the closing price on their execution bar (including the supplied
-    slippage multiplier).  A target is counted only when a later daily high
-    reaches it, so an entry at the close never benefits from that same day's
-    earlier intraday high.  Entries without a complete forward horizon are
-    excluded instead of being treated as losses.
+    Each strategy signal starts its own observation window, including when a
+    previous window for the same ticker remains active. Entry is at the next
+    trading session's open, including the supplied slippage multiplier. That
+    session is day one. A complete window that misses the target is a failure;
+    a signal without enough future sessions is unresolved.
     """
     if target_return_pct <= 0:
         raise ValueError("target_return_pct must be positive")
@@ -53,49 +53,94 @@ def profit_target_outcomes(
 
     columns = {str(column).lower(): str(column) for column in frame.columns}
     close_column = columns.get("close")
+    open_column = columns.get("open", close_column)
     high_column = columns.get("high", close_column)
     signal_column = columns.get("target_entry_signal") or columns.get("signal")
-    if not close_column or not high_column or not signal_column:
-        return {
-            "target_entries": 0,
-            "target_hits": 0,
-            "target_hit_rate_pct": 0.0,
-            "target_median_days": 0.0,
-            "target_unresolved_entries": 0,
-        }
+    empty_result: dict[str, object] = {
+        "target_signal_count": 0,
+        "target_entries": 0,
+        "target_hits": 0,
+        "target_hit_rate_pct": 0.0,
+        "target_speed_score_pct": 0.0,
+        "target_median_days": 0.0,
+        "target_days_to_hit": 0,
+        "target_exit_return_pct": 0.0,
+        "target_unresolved_entries": 0,
+        "target_hit_days": [],
+        "target_exit_returns_pct": [],
+    }
+    if not close_column or not open_column or not high_column or not signal_column:
+        return empty_result
 
     close = pd.to_numeric(frame[close_column], errors="coerce").to_numpy(dtype=float)
-    entry_price_column = columns.get("target_entry_price")
-    entry_prices = (
-        pd.to_numeric(frame[entry_price_column], errors="coerce").to_numpy(dtype=float)
-        if entry_price_column
-        else close
-    )
+    opens = pd.to_numeric(frame[open_column], errors="coerce").to_numpy(dtype=float)
     high = pd.to_numeric(frame[high_column], errors="coerce").to_numpy(dtype=float)
     signals = pd.to_numeric(frame[signal_column], errors="coerce").fillna(0).to_numpy()
-    entry_indexes = np.flatnonzero(signals == 1)
-    eligible_indexes = entry_indexes[entry_indexes + horizon_days < len(frame)]
-    days_to_target: list[int] = []
-    for entry_index in eligible_indexes:
-        entry_price = entry_prices[entry_index] * entry_price_multiplier
+    all_signal_indexes = np.flatnonzero(signals == 1)
+    if not len(all_signal_indexes):
+        return {
+            **empty_result,
+            "target_signal_count": 0,
+        }
+
+    hit_days: list[int] = []
+    speed_scores: list[float] = []
+    exit_returns: list[float] = []
+    unresolved = 0
+    for signal_index in all_signal_indexes:
+        entry_index = int(signal_index) + 1
+        window_end = entry_index + horizon_days
+        if window_end > len(frame):
+            unresolved += 1
+            continue
+
+        raw_entry_price = opens[entry_index]
+        if not np.isfinite(raw_entry_price) or raw_entry_price <= 0:
+            raw_entry_price = close[entry_index]
+        if not np.isfinite(raw_entry_price) or raw_entry_price <= 0:
+            unresolved += 1
+            continue
+
+        entry_price = raw_entry_price * entry_price_multiplier
         target_price = entry_price * (1 + target_return_pct / 100.0)
-        forward_highs = high[entry_index + 1 : entry_index + horizon_days + 1]
+        forward_highs = high[entry_index:window_end]
         reached = np.flatnonzero(forward_highs >= target_price)
         if len(reached):
-            days_to_target.append(int(reached[0]) + 1)
+            days_to_target = int(reached[0]) + 1
+            hit_days.append(days_to_target)
+            speed_scores.append(
+                ((horizon_days - days_to_target + 1) / horizon_days) * 100.0
+            )
+            exit_returns.append(float(target_return_pct))
+            continue
 
-    eligible_count = int(len(eligible_indexes))
-    hit_count = len(days_to_target)
+        speed_scores.append(0.0)
+        horizon_close = close[window_end - 1]
+        if not np.isfinite(horizon_close) or horizon_close <= 0:
+            horizon_close = entry_price
+        exit_returns.append(((horizon_close / entry_price) - 1.0) * 100.0)
+
+    eligible_count = len(exit_returns)
+    hit_count = len(hit_days)
+    median_days = float(np.median(hit_days)) if hit_days else 0.0
     return {
+        "target_signal_count": int(len(all_signal_indexes)),
         "target_entries": eligible_count,
         "target_hits": hit_count,
         "target_hit_rate_pct": (
-            round((hit_count / eligible_count) * 100, 2) if eligible_count else 0.0
+            round(hit_count * 100.0 / eligible_count, 2) if eligible_count else 0.0
         ),
-        "target_median_days": (
-            round(float(np.median(days_to_target)), 2) if days_to_target else 0.0
+        "target_speed_score_pct": (
+            round(float(np.mean(speed_scores)), 2) if speed_scores else 0.0
         ),
-        "target_unresolved_entries": int(len(entry_indexes) - eligible_count),
+        "target_median_days": round(median_days, 2),
+        "target_days_to_hit": round(median_days, 2),
+        "target_exit_return_pct": (
+            round(float(np.mean(exit_returns)), 2) if exit_returns else 0.0
+        ),
+        "target_unresolved_entries": unresolved,
+        "target_hit_days": hit_days,
+        "target_exit_returns_pct": [round(value, 4) for value in exit_returns],
     }
 
 
