@@ -458,6 +458,66 @@ def test_evaluate_strategies_reuses_cached_result(monkeypatch, tmp_path):
     assert first.drop(columns=["df"]).equals(second.drop(columns=["df"]))
 
 
+def test_dslx_backtest_does_not_apply_focused_nasdaq_gate(monkeypatch, tmp_path):
+    captured = {}
+
+    class FakeDb:
+        def get_latest_market_date(self):
+            return "2026-09-21"
+
+    class FakeBacktester:
+        def __init__(self, *args, **kwargs):
+            self.db_path = "fake-db"
+            self._db = FakeDb()
+            self.dslx_strategy = lambda *args, **kwargs: None
+
+        @property
+        def db(self):
+            return self._db
+
+        def run_parallel_backtest(self, tickers, *_args, **_kwargs):
+            captured["tickers"] = list(tickers)
+            return []
+
+    monkeypatch.setattr(
+        "ETF_screener.scripts.churn_strategies.Backtester", FakeBacktester
+    )
+    monkeypatch.setattr(
+        "ETF_screener.scripts.churn_strategies._cached_strategy_tickers",
+        lambda *_args: ("FOCUS", "OUTSIDE"),
+    )
+    monkeypatch.setattr(
+        "ETF_screener.scripts.churn_strategies._cached_nasdaq_catalogue_tickers",
+        lambda: {"FOCUS", "OUTSIDE"},
+    )
+    monkeypatch.setattr(
+        "ETF_screener.scripts.churn_strategies.filter_tickers_by_exchange_and_list",
+        lambda tickers, **_kwargs: list(tickers),
+    )
+    monkeypatch.setattr(
+        "ETF_screener.scripts.churn_strategies._strategy_eval_cache_dir",
+        lambda: tmp_path,
+    )
+    source = """
+      strategy all_symbols {
+        candle positive { when => close > 0 }
+        entrystruct { positive }
+        exitstruct { pass }
+      }
+      let matches = all_symbols.run()
+      matches.show()
+    """
+
+    result = evaluate_strategies(
+        dsl_content=source,
+        strategy_name="All Symbols",
+        scan_scope="nasdaq",
+    )
+
+    assert result.empty
+    assert captured["tickers"] == ["FOCUS", "OUTSIDE"]
+
+
 def test_evaluate_strategies_rejects_entry_only_dsl(monkeypatch, tmp_path):
     class FakeDb:
         def get_latest_market_date(self):

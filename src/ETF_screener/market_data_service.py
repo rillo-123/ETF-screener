@@ -245,15 +245,6 @@ class MarketDataRefresher:
                 )
                 if ticker not in blacklist
             )
-        focus_path = get_paths().get("nasdaq_focus_file")
-        if self.etfs_file.name == "nasdaq.json" and focus_path:
-            with open(focus_path, encoding="utf-8") as handle:
-                focus = json.load(handle)
-            return sorted(
-                t
-                for t in self._normalize_ticker_values(focus["tickers"])
-                if t not in blacklist
-            )
         tickers: set[str] = set()
         if self.etfs_file.exists():
             with open(self.etfs_file, "r", encoding="utf-8") as handle:
@@ -323,6 +314,22 @@ class MarketDataRefresher:
             tickers.update(str(ticker).upper() for ticker in self.db.get_tickers())
 
         return sorted(ticker for ticker in tickers if ticker not in blacklist)
+
+    def _load_priority_tickers(self) -> set[str]:
+        """Return optional scheduling hints without restricting the universe."""
+        if self.etfs_file.name != "nasdaq.json":
+            return set()
+        focus_path = get_paths().get("nasdaq_focus_file")
+        if not focus_path:
+            return set()
+        try:
+            with open(focus_path, encoding="utf-8") as handle:
+                payload = json.load(handle)
+        except (OSError, TypeError, ValueError):
+            logger.warning("Unable to load Nasdaq refresh priorities", exc_info=True)
+            return set()
+        values = payload.get("tickers", []) if isinstance(payload, dict) else payload
+        return set(self._normalize_ticker_values(values))
 
     @staticmethod
     def _normalize_price_frame(df: pd.DataFrame) -> pd.DataFrame:
@@ -600,6 +607,7 @@ class MarketDataRefresher:
             active=True,
         )
         tracked = self._load_tracked_tickers()
+        priority_tickers = self._load_priority_tickers()
         latest_by_ticker = self.db.get_ticker_latest_dates()
         missing_state = self.delisting_tracker.load_missing_state()
         today = self._expected_market_day()
@@ -629,11 +637,13 @@ class MarketDataRefresher:
                 continue
             to_refresh.append(ticker)
 
-        # Treat refresh work as a useful-data queue: update symbols with the
-        # newest existing candles first and leave never-seen symbols until last.
-        # This prevents obsolete catalogue entries from delaying usable TA data.
+        # Treat refresh work as a useful-data queue. The former focused Nasdaq
+        # list is only a scheduling hint: it is processed first but never limits
+        # the authoritative catalogue loaded above. Within each tier, update the
+        # newest existing histories first and leave never-seen symbols until last.
         to_refresh.sort(
             key=lambda ticker: (
+                ticker in priority_tickers,
                 self._parse_day(latest_by_ticker.get(ticker)) is not None,
                 self._parse_day(latest_by_ticker.get(ticker)) or date.min,
             ),

@@ -1,0 +1,344 @@
+import csv
+import json
+import logging
+from pathlib import Path
+import threading
+
+import pytest
+
+from ETF_screener.continuous_runner import (
+    CONFIG_SCHEMA_VERSION,
+    CSV_COLUMNS,
+    CSV_SCHEMA_VERSION,
+    DEFAULT_CONFIG_PATH,
+    ContinuousRunner,
+    ContinuousRunnerConfigError,
+    DSLXJob,
+    ProcessLock,
+    RunnerAlreadyActiveError,
+    RunnerConfig,
+    configure_logging,
+    load_runner_config,
+    main,
+    publish_match_csv,
+)
+
+
+def _config(tmp_path: Path) -> RunnerConfig:
+    strategy = Path("strategies/dslx/simple_green.dslx").resolve()
+    return RunnerConfig(
+        path=tmp_path / "runner.json",
+        enabled=True,
+        cycle_interval_seconds=60,
+        retry_initial_seconds=5,
+        retry_max_seconds=20,
+        universes=("xetra", "nasdaq", "sweden"),
+        refresh={},
+        jobs=(DSLXJob("simple", strategy, "nasdaq"),),
+        matches_csv=tmp_path / "latest.csv",
+        status_json=tmp_path / "status.json",
+        results_dir=tmp_path / "history",
+        history_limit=2,
+        lock_file=tmp_path / "runner.lock",
+    )
+
+
+def _row(entry_date: str, ticker: str) -> dict:
+    return {
+        "schema_version": CSV_SCHEMA_VERSION,
+        "entry_date": entry_date,
+        "ticker": ticker,
+        "name": ticker,
+        "strategy": "simple_green",
+        "job_name": "simple",
+        "scan_scope": "nasdaq",
+        "entry_price": 10.0,
+        "signal_age": 0,
+        "scan_time": "2026-09-25T12:00:00+00:00",
+        "required_market_date": "2026-09-25",
+        "status": "Entry Signal",
+        "open": 9.0,
+        "high": 11.0,
+        "low": 8.0,
+        "close": 10.0,
+        "volume": 1000,
+        "rsi": 55.0,
+        "candles_json": "[]",
+    }
+
+
+def test_default_continuous_runner_config_is_valid():
+    config = load_runner_config(DEFAULT_CONFIG_PATH)
+
+    assert config.enabled is True
+    assert config.run_mode == "continuous"
+    assert config.log_file == Path("logs/continuous-runner.log").resolve()
+    assert config.universes == ("xetra", "nasdaq", "sweden")
+    assert [job.name for job in config.jobs] == ["nasdaq_compression_breakout"]
+
+
+def test_config_rejects_dslx_path_traversal(tmp_path):
+    payload = json.loads(DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+    payload["dslx_jobs"][0]["file"] = "../../issues.md"
+    path = tmp_path / "runner.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ContinuousRunnerConfigError, match="escapes"):
+        load_runner_config(path)
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        (lambda payload: payload.update(mode="sometimes"), "mode must"),
+        (
+            lambda payload: payload["refresh"].update(force="false"),
+            "refresh.force must",
+        ),
+        (
+            lambda payload: payload.update(cycle_interval_seconds=604_801),
+            "between 60 and 604800",
+        ),
+        (
+            lambda payload: payload["dslx_jobs"][0].update(name="../escaped"),
+            "safe 1-80 character identifier",
+        ),
+    ],
+)
+def test_config_rejects_unbounded_or_loosely_typed_values(tmp_path, mutate, message):
+    payload = json.loads(DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+    mutate(payload)
+    path = tmp_path / "runner.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ContinuousRunnerConfigError, match=message):
+        load_runner_config(path)
+
+
+def test_match_csv_keeps_only_newest_entry_date_and_overwrites(tmp_path):
+    path = tmp_path / "latest.csv"
+
+    selected = publish_match_csv(
+        path,
+        [
+            _row("2026-09-24", "OLD"),
+            _row("2026-09-25", "AAA"),
+            _row("2026-09-25", "BBB"),
+        ],
+    )
+
+    assert [row["ticker"] for row in selected] == ["AAA", "BBB"]
+    with path.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert [row["ticker"] for row in rows] == ["AAA", "BBB"]
+    assert {row["entry_date"] for row in rows} == {"2026-09-25"}
+
+    publish_match_csv(path, [])
+    with path.open(encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        assert tuple(reader.fieldnames or ()) == CSV_COLUMNS
+        assert list(reader) == []
+
+
+def test_process_lock_rejects_second_live_owner(tmp_path):
+    path = tmp_path / "runner.lock"
+    first = ProcessLock(path)
+    first.acquire()
+    try:
+        with pytest.raises(RunnerAlreadyActiveError):
+            ProcessLock(path).acquire()
+    finally:
+        first.release()
+    assert not path.exists()
+
+
+def test_cycle_publishes_snapshot_and_bounded_history(monkeypatch, tmp_path):
+    config = _config(tmp_path)
+    runner = ContinuousRunner(config)
+    monkeypatch.setattr(runner, "_refresh_universes", lambda: ({"nasdaq": {}}, []))
+    monkeypatch.setattr(
+        runner,
+        "_run_job",
+        lambda _job, _scan_time: (
+            {"job_name": "simple", "matches": []},
+            [_row("2026-09-24", "OLD"), _row("2026-09-25", "NEW")],
+        ),
+    )
+
+    for _ in range(3):
+        result = runner.run_cycle()
+
+    assert result["degraded"] is False
+    assert len(list(config.results_dir.glob("cycle_*.json"))) == 2
+    latest_result = json.loads(
+        (config.results_dir / "latest" / "simple.json").read_text(encoding="utf-8")
+    )
+    assert latest_result["job_name"] == "simple"
+    assert latest_result["cycle_finished_at"]
+    with config.matches_csv.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert [row["ticker"] for row in rows] == ["NEW"]
+    status = json.loads(config.status_json.read_text(encoding="utf-8"))
+    assert status["phase"] == "idle"
+    assert status["published_matches"] == 1
+
+
+def test_degraded_cycle_preserves_last_valid_csv(monkeypatch, tmp_path):
+    config = _config(tmp_path)
+    publish_match_csv(config.matches_csv, [_row("2026-09-24", "KEEP")])
+    original = config.matches_csv.read_bytes()
+    runner = ContinuousRunner(config)
+    monkeypatch.setattr(
+        runner,
+        "_refresh_universes",
+        lambda: ({}, [{"stage": "refresh:nasdaq", "error": "provider failed"}]),
+    )
+    monkeypatch.setattr(
+        runner,
+        "_run_job",
+        lambda _job, _scan_time: ({"job_name": "simple"}, [_row("2026-09-25", "DROP")]),
+    )
+
+    result = runner.run_cycle()
+
+    assert result["degraded"] is True
+    assert config.matches_csv.read_bytes() == original
+
+
+def test_refresh_continues_in_configured_order_and_reports_symbol_failures(tmp_path):
+    config = _config(tmp_path)
+    calls = []
+
+    class FakeDatabase:
+        def close(self):
+            calls.append("closed")
+
+    class FakeRefresher:
+        def __init__(self, *, etfs_file, **_kwargs):
+            self.scope = Path(etfs_file).stem
+            calls.append(self.scope)
+            if self.scope == "xetra":
+                raise RuntimeError("xetra provider unavailable")
+            self.db = FakeDatabase()
+
+        def refresh_market_data(self, **_kwargs):
+            return {"failed": 2 if self.scope == "nasdaq" else 0}
+
+    runner = ContinuousRunner(config, refresher_factory=FakeRefresher)
+
+    summaries, errors = runner._refresh_universes()
+
+    assert [value for value in calls if value != "closed"] == [
+        "xetra",
+        "nasdaq",
+        "sweden",
+    ]
+    assert calls.count("closed") == 2
+    assert summaries["xetra"]["error"] == "xetra provider unavailable"
+    assert {error["stage"] for error in errors} == {
+        "refresh:xetra",
+        "refresh:nasdaq",
+    }
+
+
+def test_continuous_mode_stops_without_starting_overlapping_cycle(
+    monkeypatch, tmp_path
+):
+    stop_event = threading.Event()
+    runner = ContinuousRunner(_config(tmp_path), stop_event=stop_event)
+    calls = []
+
+    def one_cycle():
+        calls.append("cycle")
+        stop_event.set()
+        return {"degraded": False}
+
+    monkeypatch.setattr(runner, "run_cycle", one_cycle)
+
+    assert runner.run_continuous() == 0
+    assert calls == ["cycle"]
+
+
+def test_continuous_mode_uses_bounded_backoff_then_normal_interval(
+    monkeypatch, tmp_path
+):
+    class RecordingStopEvent:
+        def __init__(self):
+            self.stopped = False
+            self.waits = []
+
+        def is_set(self):
+            return self.stopped
+
+        def wait(self, seconds):
+            self.waits.append(seconds)
+            if len(self.waits) == 2:
+                self.stopped = True
+
+    stop_event = RecordingStopEvent()
+    runner = ContinuousRunner(_config(tmp_path), stop_event=stop_event)
+    outcomes = iter(({"degraded": True}, {"degraded": False}))
+    monkeypatch.setattr(runner, "run_cycle", lambda: next(outcomes))
+    monkeypatch.setattr(runner, "_write_status", lambda **_values: None)
+
+    assert runner.run_continuous() == 0
+    assert stop_event.waits == [5, 60]
+
+
+def test_configured_log_is_bounded_and_redacts_common_secret_forms(tmp_path):
+    config = _config(tmp_path)
+    config = RunnerConfig(
+        **{
+            **config.__dict__,
+            "log_file": tmp_path / "runner.log",
+            "log_max_bytes": 100_000,
+            "log_backup_count": 2,
+        }
+    )
+    package_logger = logging.getLogger("ETF_screener")
+    original_handlers = list(package_logger.handlers)
+    try:
+        configure_logging(config)
+        package_logger.warning(
+            "provider api_key=visible token: also-visible Authorization: Bearer nope"
+        )
+        for handler in package_logger.handlers:
+            handler.flush()
+        content = config.log_file.read_text(encoding="utf-8")
+        assert "visible" not in content
+        assert "also-visible" not in content
+        assert "nope" not in content
+        assert content.count("<redacted>") == 3
+    finally:
+        for handler in list(package_logger.handlers):
+            if handler not in original_handlers:
+                package_logger.removeHandler(handler)
+                handler.close()
+
+
+def test_config_mode_runs_one_cycle_and_returns_nonzero_when_degraded(
+    monkeypatch, tmp_path
+):
+    config = _config(tmp_path)
+    config = RunnerConfig(**{**config.__dict__, "run_mode": "once"})
+    calls = []
+
+    class FakeRunner:
+        def __init__(self, loaded_config, **_kwargs):
+            assert loaded_config is config
+
+        def run_cycle(self):
+            calls.append("cycle")
+            return {"degraded": True}
+
+    monkeypatch.setattr(
+        "ETF_screener.continuous_runner.load_runner_config", lambda _path: config
+    )
+    monkeypatch.setattr("ETF_screener.continuous_runner.ContinuousRunner", FakeRunner)
+    monkeypatch.setattr(
+        "ETF_screener.continuous_runner._install_signal_handlers",
+        lambda _event: None,
+    )
+
+    assert main(["--config", str(config.path)]) == 1
+    assert calls == ["cycle"]

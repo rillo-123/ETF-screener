@@ -10,31 +10,29 @@ universe liquid_selected {
 strategy ha_compression_breakout {
   source universe.liquid_selected
   candles timeframe "1d" as heikin_ashi
-  scan latest
+  scan within 3 candles
 
-  # A quiet candle supplies the setup. The breakout must combine an upward
-  # release with high volatility and a clean, established EMA-20 trend.
+  # A candle contained by the EMA-20 channel supplies the setup. The breakout
+  # uses EMA-20 for timing while EMA-50 confirms a stable rising regime.
   candle compression {
     when =>
-      body_length <= atr(14) * 0.6
-      && close > ema("close", 200)
-      && ema("close", 200).slope > 0
+      ema("low", 20,"high", 20).body_within
   }
 
   candle breakout {
     when =>
       is_green
-      && close > compression.close
-      && close > ema("close", 20)
-      && rsi(14) > 50
-      && rsi(14).slope > 0
+      && open > compression.open
+      && ema("high", 20).body_intersects
+      && ema("high", 20).close > 3
+      && rsi(21) > 50
+      && slope(rsi(21), 3) > 0
       && atr(14) / close >= 0.06
-      && trend(ema("close", 20), 20).r_squared >= 0.92
-      && volume > compression.volume * 1.5
-      && volume >= volume_ema(20)
+      && slope(ema("close", 50), 20) > -0.05
+      ##&& trend(ema("close", 50), 40).r_squared >= 0.80
+      && volume > compression.volume * 1.4
+      && slope(volume_ema(20), 5) > 0
   }
-
-  candle breakdown { when => close < ema("low", 20) }
 
   entrystruct {
     compression
@@ -42,7 +40,7 @@ strategy ha_compression_breakout {
     at breakout.close
   }
 
-  exitstruct { breakdown }
+  exitstruct { pass }
 }
 
 let matches = ha_compression_breakout.run()

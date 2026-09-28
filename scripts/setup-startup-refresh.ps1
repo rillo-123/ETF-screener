@@ -1,5 +1,8 @@
 # Install a quiet ETF refresh launcher into the current user's Windows Startup folder.
 
+[CmdletBinding(SupportsShouldProcess = $true)]
+param()
+
 $ErrorActionPreference = "Stop"
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
@@ -21,14 +24,16 @@ if (-not (Test-Path $powershellExe)) {
     $powershellExe = "powershell.exe"
 }
 
-$wsh = New-Object -ComObject WScript.Shell
-$shortcut = $wsh.CreateShortcut($shortcutPath)
-$shortcut.TargetPath = $powershellExe
-$shortcut.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $launchScript
-$shortcut.WorkingDirectory = $projectRoot
-$shortcut.IconLocation = "$powershellExe,0"
-$shortcut.Save()
+if ($PSCmdlet.ShouldProcess($shortcutPath, 'Install ETF Screener startup launcher')) {
+    $wsh = New-Object -ComObject WScript.Shell
+    $shortcut = $wsh.CreateShortcut($shortcutPath)
+    $shortcut.TargetPath = $powershellExe
+    $shortcut.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $launchScript
+    $shortcut.WorkingDirectory = $projectRoot
+    $shortcut.IconLocation = "$powershellExe,0"
+    $shortcut.Save()
 
-Write-Host "Installed startup launcher:" -ForegroundColor Green
-Write-Host "  $shortcutPath" -ForegroundColor White
-Write-Host "It will run at logon with below-normal priority and low concurrency." -ForegroundColor Gray
+    Write-Host "Installed startup launcher:" -ForegroundColor Green
+    Write-Host "  $shortcutPath" -ForegroundColor White
+    Write-Host "It will run at logon with below-normal priority and low concurrency." -ForegroundColor Gray
+}

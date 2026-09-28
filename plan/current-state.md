@@ -2,6 +2,27 @@
 
 - -Summary
 
+- Issue-023 is implemented: `etfs-continuous` validates a versioned config,
+  performs non-overlapping refresh-and-DSLX cycles, publishes atomic
+  newest-date CSV snapshots and bounded diagnostics, and serves them read-only
+  through the dashboard with strategy/scope filters. The Windows Task Scheduler
+  launcher uses the same portable runner.
+
+- Issue-021 directly compared four independent positions of the single
+  Heikin-Ashi compression candle relative to EMA-20(low): completely below,
+  upper-wick intersection, body intersection, and the existing body-within-
+  channel control. These are alternative setup geometries, not a required
+  chronological journey, and their Swedish entry sets had zero overlap.
+- With every other compression-breakout rule fixed and a +13%-within-30-session
+  outcome, independent results were 0/1, 2/2, 1/4, and 5/10 respectively. The
+  upper-wick case is interesting but its two successes are not evidence of
+  superiority; both lacked enough history for normal traversal. No production
+  strategy change is supported, so `ha_compression_breakout.dslx` remains at
+  SHA-256 `f94c36bdefa22fb6900ec7e020fc3dce8f264eda27534c27bd30ba6b2c006745`.
+- The Issue-021 run covered 753 Swedish tickers, but the local histories begin
+  between 2024-05-03 and 2026-08-17. Results must be described as a short-cache
+  exploratory comparison, not as five-year evidence. Canonical artifacts are
+  under `data/research/issue021_compression_states_v2/`.
 - Completed the DSLX target-quality and sliding-window Research milestone: complete entrystruct matching, causal observations, bounded match caching, persistent Backtester/Research settings, and DSLX-only active catalogue.
 - Tightened ha_compression_breakout for Sweden with a 6% ATR floor and EMA-20 trend-fit gate; the five-year 15%-within-30-session Research traversal measured 14/24 completed hits (58.33%), explicitly treated as a small in-sample result.
 - Hardened the milestone gate by updating archived-strategy fixtures, the expanded backtest-table browser assertion, deterministic screen contract testing, and explicit Ruff/mypy targets.

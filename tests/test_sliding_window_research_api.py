@@ -342,9 +342,13 @@ def test_dslx_research_export_uses_matching_entry_candles(monkeypatch, tmp_path)
     monkeypatch.setattr(
         app_fast, "load_strategy_content", lambda _name: strategy_source
     )
-    monkeypatch.setattr(
-        app_fast, "_resolve_shortlist_universe", lambda **_kwargs: ["ABC"]
-    )
+    resolved_universe_kwargs = {}
+
+    def resolve_universe(**kwargs):
+        resolved_universe_kwargs.update(kwargs)
+        return ["ABC"]
+
+    monkeypatch.setattr(app_fast, "_resolve_shortlist_universe", resolve_universe)
     app_fast.PREPARED_FRAME_CACHE.clear()
     ENTRY_MATCH_CACHE.clear()
 
@@ -359,6 +363,7 @@ def test_dslx_research_export_uses_matching_entry_candles(monkeypatch, tmp_path)
 
     export = pd.read_csv(tmp_path / result["csv_filename"])
     assert result["summary"]["entry_matches"] == 2
+    assert resolved_universe_kwargs["apply_nasdaq_vitality_filter"] is False
     assert result["summary"]["windows_completed"] == 2
     assert export["entry_strategy"].tolist() == ["green", "green"]
     assert "entry_candle" not in export.columns

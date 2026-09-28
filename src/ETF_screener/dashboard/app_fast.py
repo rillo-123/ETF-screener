@@ -40,6 +40,13 @@ from ETF_screener.dslx import (
 )
 from ETF_screener.backtester import Backtester
 from ETF_screener.config_loader import get_paths
+from ETF_screener.continuous_runner import (
+    CSV_COLUMNS as CONTINUOUS_MATCH_COLUMNS,
+    CSV_SCHEMA_VERSION as CONTINUOUS_MATCH_SCHEMA_VERSION,
+    DEFAULT_CONFIG_PATH as CONTINUOUS_RUNNER_DEFAULT_CONFIG,
+    ContinuousRunnerConfigError,
+    load_runner_config,
+)
 from ETF_screener.dsl_parser import (
     STRATEGY_STRUCTURE_AXIS_CATALOG,
     parse_strategy_scripts,
@@ -118,6 +125,7 @@ CUSTOM_TICKER_LIST_SCHEMA_VERSION = "custom_ticker_lists_v3"
 CUSTOM_TICKER_LIST_CONFIG_PATH = Path("config") / "custom_ticker_list.json"
 CUSTOM_TICKER_LIST_DEFAULT_NAME = "My List"
 SCREEN_PRESET_SCHEMA_VERSION = "screen_presets_v1"
+CONTINUOUS_RUNNER_CONFIG_PATH = CONTINUOUS_RUNNER_DEFAULT_CONFIG
 SCREEN_PRESET_CONFIG_PATH = Path("config") / "screener_presets.json"
 SCREEN_PRESET_DEFAULT_NAME = "Sequence Default"
 XETRA_METADATA_PATH = Path("config") / "xetra.json"
@@ -1808,6 +1816,194 @@ def _market_source_config(source: object | None) -> tuple[Path, str]:
     return XETRA_METADATA_PATH, "active"
 
 
+@lru_cache(maxsize=8)
+def _load_continuous_match_csv(
+    csv_path: str, _mtime_ns: int
+) -> tuple[dict[str, object], ...]:
+    """Parse one atomically published match snapshot per file revision."""
+    frame = pd.read_csv(csv_path, dtype=str, keep_default_na=False)
+    missing = set(CONTINUOUS_MATCH_COLUMNS) - set(frame.columns)
+    if missing:
+        raise ValueError(
+            "Continuous match CSV is missing columns: " + ", ".join(sorted(missing))
+        )
+    if not frame.empty and set(frame["schema_version"]) != {
+        CONTINUOUS_MATCH_SCHEMA_VERSION
+    }:
+        raise ValueError("Continuous match CSV uses an unsupported schema version")
+
+    numeric_columns = {
+        "entry_price",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "rsi",
+    }
+    records: list[dict[str, object]] = []
+    for row_number, raw in enumerate(frame.to_dict(orient="records"), start=2):
+        item: dict[str, object] = dict(raw)
+        for column in ("entry_date", "ticker", "strategy", "job_name", "scan_scope"):
+            if not str(item.get(column, "")).strip():
+                raise ValueError(
+                    f"Continuous match CSV row {row_number} has an empty {column}"
+                )
+        entry_date = pd.to_datetime(item["entry_date"], errors="coerce")
+        if pd.isna(entry_date):
+            raise ValueError(
+                f"Continuous match CSV row {row_number} has an invalid entry_date"
+            )
+        for column in numeric_columns:
+            text_value = str(item.get(column, "")).strip()
+            if not text_value:
+                item[column] = None
+                continue
+            numeric_value = pd.to_numeric(text_value, errors="coerce")
+            if pd.isna(numeric_value):
+                raise ValueError(
+                    f"Continuous match CSV row {row_number} has an invalid {column}"
+                )
+            item[column] = float(numeric_value)
+        age_value = pd.to_numeric(item.get("signal_age"), errors="coerce")
+        if (
+            pd.isna(age_value)
+            or float(age_value) < 0
+            or not float(age_value).is_integer()
+        ):
+            raise ValueError(
+                f"Continuous match CSV row {row_number} has an invalid signal_age"
+            )
+        age = int(age_value)
+        item["signal_age"] = age
+        item.update(
+            {
+                "timestamp": item.get("entry_date"),
+                "age": age,
+                "days_since_entry": age,
+            }
+        )
+        try:
+            candles = json.loads(str(item.pop("candles_json", "[]")))
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"Continuous match CSV row {row_number} has invalid candles_json"
+            ) from exc
+        if not isinstance(candles, list):
+            raise ValueError(
+                f"Continuous match CSV row {row_number} candles_json must be a list"
+            )
+        item["candles"] = candles
+        records.append(item)
+    return tuple(records)
+
+
+def _continuous_snapshot_payload(
+    *, strategy: str | None = None, scan_scope: str | None = None
+) -> dict[str, object]:
+    """Return the configured precomputed match snapshot without running work."""
+    config = load_runner_config(CONTINUOUS_RUNNER_CONFIG_PATH)
+    csv_path = config.matches_csv
+    if not csv_path.exists():
+        return {
+            "state": "unavailable",
+            "is_stale": True,
+            "matches": [],
+            "total_candidates": 0,
+            "detail": "The continuous runner has not published a match CSV yet",
+        }
+    all_rows = list(
+        _load_continuous_match_csv(str(csv_path), csv_path.stat().st_mtime_ns)
+    )
+    available_strategies = sorted(
+        {
+            str(row.get("strategy"))
+            for row in all_rows
+            if str(row.get("strategy", "")).strip()
+        }
+    )
+    available_scopes = sorted(
+        {
+            str(row.get("scan_scope"))
+            for row in all_rows
+            if str(row.get("scan_scope", "")).strip()
+        }
+    )
+    rows = list(all_rows)
+    normalized_strategy = str(strategy or "").strip().lower()
+    normalized_scope = str(scan_scope or "").strip().lower()
+    if normalized_strategy:
+        rows = [
+            row
+            for row in rows
+            if normalized_strategy
+            in {
+                str(row.get("strategy", "")).lower(),
+                str(row.get("job_name", "")).lower(),
+            }
+        ]
+    if normalized_scope:
+        rows = [
+            row
+            for row in rows
+            if str(row.get("scan_scope", "")).lower() == normalized_scope
+        ]
+
+    status: dict[str, object] = {}
+    if config.status_json.exists():
+        try:
+            parsed = json.loads(config.status_json.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                status = parsed
+        except (OSError, json.JSONDecodeError):
+            status = {}
+    scan_times = [
+        pd.to_datetime(row.get("scan_time"), errors="coerce", utc=True) for row in rows
+    ]
+    latest_scan = max((value for value in scan_times if pd.notna(value)), default=None)
+    status_scan = pd.to_datetime(
+        status.get("last_successful_cycle"), errors="coerce", utc=True
+    )
+    snapshot_time = (
+        latest_scan
+        if latest_scan is not None
+        else (status_scan if pd.notna(status_scan) else None)
+    )
+    stale_after = config.cycle_interval_seconds * 2
+    age_seconds = (
+        (pd.Timestamp.now(tz="UTC") - snapshot_time).total_seconds()
+        if snapshot_time is not None
+        else None
+    )
+    is_stale = (
+        age_seconds is None
+        or age_seconds > stale_after
+        or str(status.get("phase", "")).lower() in {"failed", "degraded"}
+    )
+    state = "empty" if not rows else ("stale" if is_stale else "current")
+    return {
+        "state": state,
+        "is_stale": is_stale,
+        "matches": rows,
+        "total_candidates": len(rows),
+        "entry_date": max(
+            (str(row.get("entry_date", "")) for row in rows), default=None
+        ),
+        "scan_time": snapshot_time.isoformat() if snapshot_time is not None else None,
+        "required_market_dates": sorted(
+            {
+                str(row.get("required_market_date"))
+                for row in rows
+                if str(row.get("required_market_date", "")).strip()
+            }
+        ),
+        "strategies": available_strategies,
+        "scan_scopes": available_scopes,
+        "status": status,
+        "source": "continuous_csv",
+    }
+
+
 def _scoped_shortlist_cache_key(
     *,
     db: ETFDatabase,
@@ -2205,16 +2401,23 @@ def _resolve_shortlist_universe(
     db: ETFDatabase,
     scan_scope: object | None = None,
     ticker_list: str | None = None,
+    apply_nasdaq_vitality_filter: bool = True,
 ) -> list[str]:
     """Return the shortlist universe implied by the current scan source."""
     normalized_scope = _normalize_market_source(scan_scope)
     latest_market_date = _latest_market_date_for(db)
+    base_tickers = list(_cached_backtest_universe(_db_path_for(db), latest_market_date))
+    if normalized_scope == "nasdaq" and not apply_nasdaq_vitality_filter:
+        nasdaq_catalogue = set(_load_metadata_file_map(NASDAQ_METADATA_PATH))
+        base_tickers = [
+            ticker for ticker in base_tickers if str(ticker).upper() in nasdaq_catalogue
+        ]
     tickers = filter_tickers_by_exchange_and_list(
-        list(_cached_backtest_universe(_db_path_for(db), latest_market_date)),
+        base_tickers,
         ticker_list=ticker_list,
         scan_scope=normalized_scope,
     )
-    if normalized_scope == "nasdaq":
+    if normalized_scope == "nasdaq" and apply_nasdaq_vitality_filter:
         tickers = filter_low_vitality_nasdaq_tickers(
             db_path=_db_path_for(db),
             latest_market_date=latest_market_date,
@@ -2261,7 +2464,7 @@ def _is_stale_date(raw_date: object, threshold_days: int = 0) -> bool:
     return (date.today() - latest_day).days > max(0, int(threshold_days))
 
 
-SCREEN_RESULT_CACHE_VERSION = "screen_result_v6"
+SCREEN_RESULT_CACHE_VERSION = "screen_result_v7"
 
 
 def _screen_cache_dir() -> Path:
@@ -2995,6 +3198,30 @@ def market_status(
     except Exception as e:
         logger.error("Market status endpoint failed: %s", e, exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/continuous-matches")
+def continuous_matches(
+    strategy: Optional[str] = None,
+    scan_scope: Optional[str] = None,
+):
+    """Serve the runner's precomputed snapshot without refreshing or screening."""
+    try:
+        return _json_safe_value(
+            _continuous_snapshot_payload(strategy=strategy, scan_scope=scan_scope)
+        )
+    except (ContinuousRunnerConfigError, OSError, ValueError) as exc:
+        logger.warning("Continuous match snapshot unavailable: %s", exc)
+        return JSONResponse(
+            status_code=503,
+            content={
+                "state": "malformed",
+                "is_stale": True,
+                "matches": [],
+                "total_candidates": 0,
+                "detail": str(exc),
+            },
+        )
 
 
 @app.post("/api/market-data/refresh")
@@ -3931,18 +4158,28 @@ async def screen(
         if re.match(r"^\s*(?:universe|strategy)\b", content, re.IGNORECASE):
             program = DSLXProgramInterpreter(content)
             metadata_map = _cached_etf_metadata_map()
+            normalized_dslx_scope = _normalize_market_source(
+                scan_scope or exchange or "xetra"
+            )
+            if normalized_dslx_scope == "nasdaq":
+                selected_catalogue = list(
+                    _load_metadata_file_map(NASDAQ_METADATA_PATH).keys()
+                )
+            elif normalized_dslx_scope == "list":
+                selected_catalogue = list(
+                    _cached_backtest_universe(db_path, latest_market_date)
+                )
+            else:
+                selected_catalogue = list(
+                    _cached_screen_universe(db_path, latest_market_date)
+                )
+            catalogue_tickers = {str(ticker).upper() for ticker in selected_catalogue}
             selected_tickers = filter_tickers_by_exchange_and_list(
-                list(_cached_screen_universe(db_path, latest_market_date)),
+                selected_catalogue,
                 exchange=exchange,
                 ticker_list=ticker_list,
                 scan_scope=scan_scope,
             )
-            if _normalize_market_source(scan_scope or exchange or "xetra") == "nasdaq":
-                selected_tickers = filter_low_vitality_nasdaq_tickers(
-                    db_path=db_path,
-                    latest_market_date=latest_market_date,
-                    tickers=selected_tickers,
-                )
             source_tickers: dict[str, list[str]] = {
                 "universe.selected": selected_tickers,
             }
@@ -3960,9 +4197,9 @@ async def screen(
                     continue
                 if source_name not in {"etfs", "xetra", "nasdaq", "sweden"}:
                     raise DSLXError(f"Unsupported dashboard source '{source}'")
-                source_items = (
-                    list(_cached_screen_universe(db_path, latest_market_date))
-                    if source_name == "etfs"
+                source_catalogue = (
+                    list(_load_metadata_file_map(NASDAQ_METADATA_PATH).keys())
+                    if source_name == "nasdaq"
                     else filter_tickers_by_exchange_and_list(
                         list(_cached_screen_universe(db_path, latest_market_date)),
                         exchange=source_name,
@@ -3970,13 +4207,19 @@ async def screen(
                         scan_scope=source_name,
                     )
                 )
-                if source_name == "nasdaq":
-                    source_items = filter_low_vitality_nasdaq_tickers(
-                        db_path=db_path,
-                        latest_market_date=latest_market_date,
-                        tickers=source_items,
+                catalogue_tickers.update(
+                    str(ticker).upper() for ticker in source_catalogue
+                )
+                source_tickers[source] = (
+                    filter_tickers_by_exchange_and_list(
+                        source_catalogue,
+                        exchange="nasdaq",
+                        ticker_list=None,
+                        scan_scope="nasdaq",
                     )
-                source_tickers[source] = source_items
+                    if source_name == "nasdaq"
+                    else source_catalogue
+                )
 
             cache_tickers = sorted(
                 {
@@ -4020,10 +4263,35 @@ async def screen(
 
             total_frames_to_load = sum(len(items) for items in source_tickers.values())
             loaded_frame_count = 0
+            stale_symbols: set[str] = set()
+
+            def source_requires_nasdaq_freshness(source_name: str) -> bool:
+                return source_name == "universe.nasdaq" or (
+                    source_name == "universe.selected"
+                    and normalized_dslx_scope == "nasdaq"
+                )
+
+            def frame_reaches_reference_date(frame: pd.DataFrame) -> bool:
+                if not latest_market_date:
+                    return True
+                columns = {str(column).lower(): column for column in frame.columns}
+                date_column = columns.get("date")
+                if date_column is None or frame.empty:
+                    return False
+                observed = pd.to_datetime(frame[date_column], errors="coerce").max()
+                required = pd.to_datetime(latest_market_date, errors="coerce")
+                if pd.isna(observed) or pd.isna(required):
+                    return False
+                return (
+                    pd.Timestamp(observed).normalize()
+                    >= pd.Timestamp(required).normalize()
+                )
 
             def load_frames(
                 database,
                 tickers_to_load: list[str],
+                *,
+                require_nasdaq_freshness: bool = False,
             ) -> dict[str, pd.DataFrame]:
                 nonlocal loaded_frame_count
                 bulk_loader = getattr(database, "get_ohlcv_frames", None)
@@ -4037,6 +4305,13 @@ async def screen(
                         frame = database.get_etf_data(ticker)
                         if not frame.empty:
                             loaded[ticker] = frame
+                    if (
+                        require_nasdaq_freshness
+                        and ticker in loaded
+                        and not frame_reaches_reference_date(loaded[ticker])
+                    ):
+                        stale_symbols.add(str(ticker).upper())
+                        loaded.pop(ticker, None)
                     loaded_frame_count += 1
                     if loaded_frame_count == 1 or loaded_frame_count % 25 == 0:
                         pct = (
@@ -4132,6 +4407,11 @@ async def screen(
                         streamed_lists: dict[str, list[object]] = {
                             name: [] for name in program.program.shows
                         }
+                        streamed_stats = {
+                            "supplied_symbols": 0,
+                            "liquidity_rejected_symbols": 0,
+                            "evaluated_symbols": 0,
+                        }
                         selected_items = source_tickers["universe.selected"]
                         completed = 0
                         stream_chunk_size = (
@@ -4142,7 +4422,15 @@ async def screen(
                         for offset in range(0, len(selected_items), stream_chunk_size):
                             _raise_if_cancelled(cancel_event)
                             chunk = selected_items[offset : offset + stream_chunk_size]
-                            chunk_frames = load_frames(worker_db, chunk)
+                            chunk_frames = load_frames(
+                                worker_db,
+                                chunk,
+                                require_nasdaq_freshness=(
+                                    source_requires_nasdaq_freshness(
+                                        "universe.selected"
+                                    )
+                                ),
+                            )
                             selected_frames.update(chunk_frames)
                             chunk_start = completed
                             highest_reported = chunk_start
@@ -4178,15 +4466,29 @@ async def screen(
                                     streamed_lists.setdefault(name, []).extend(
                                         match_list
                                     )
+                                for key in streamed_stats:
+                                    streamed_stats[key] += int(
+                                        program.last_run_stats.get(key, 0)
+                                    )
                             completed += len(chunk)
                             if completed > highest_reported:
                                 publish_progress(
                                     chunk[-1], completed, len(selected_items)
                                 )
-                        return {"universe.selected": selected_frames}, streamed_lists
+                        return (
+                            {"universe.selected": selected_frames},
+                            streamed_lists,
+                            streamed_stats,
+                        )
 
                     frames = {
-                        source_name: load_frames(worker_db, tickers_to_load)
+                        source_name: load_frames(
+                            worker_db,
+                            tickers_to_load,
+                            require_nasdaq_freshness=(
+                                source_requires_nasdaq_freshness(source_name)
+                            ),
+                        )
                         for source_name, tickers_to_load in source_tickers.items()
                     }
                     shown_lists = program.run(
@@ -4196,12 +4498,12 @@ async def screen(
                         match_callback=publish_match,
                         progress_callback=publish_progress,
                     )
-                    return frames, shown_lists
+                    return frames, shown_lists, dict(program.last_run_stats)
                 finally:
                     if worker_db is not db:
                         worker_db.close()
 
-            frames_by_source, shown = await asyncio.to_thread(run_program)
+            frames_by_source, shown, run_stats = await asyncio.to_thread(run_program)
             matches = [
                 build_match_payload(match)
                 for match_list in shown.values()
@@ -4214,6 +4516,24 @@ async def screen(
                 "total_candidates": sum(
                     len(frames) for frames in frames_by_source.values()
                 ),
+                "universe_counts": {
+                    "catalogue_symbols": len(catalogue_tickers),
+                    "host_eligible_symbols": len(cache_tickers),
+                    "symbols_with_usable_data": int(
+                        run_stats.get("supplied_symbols", 0)
+                    ),
+                    "stale_symbols_rejected": len(stale_symbols),
+                    "required_market_date": (
+                        latest_market_date
+                        if normalized_dslx_scope == "nasdaq"
+                        or "universe.nasdaq" in source_tickers
+                        else None
+                    ),
+                    "dslx_liquidity_rejected": int(
+                        run_stats.get("liquidity_rejected_symbols", 0)
+                    ),
+                    "strategy_evaluated": int(run_stats.get("evaluated_symbols", 0)),
+                },
                 "strategy_name": ", ".join(match["strategy"] for match in matches[:1])
                 or "DSLX",
             }
@@ -4733,6 +5053,7 @@ def _execute_sliding_window_research(
             db=db,
             scan_scope=scan_scope,
             ticker_list=ticker_list,
+            apply_nasdaq_vitality_filter=entry_interpreter is None,
         )
         if not tickers:
             raise ValueError("The selected universe contains no eligible tickers")
@@ -5492,11 +5813,10 @@ async def backtest_matrix_view(
         scan_scope=scan_scope,
     )
     if _normalize_market_source(scan_scope or exchange or "xetra") == "nasdaq":
-        ticker_universe = filter_low_vitality_nasdaq_tickers(
-            db_path=_db_path_for(db),
-            latest_market_date=latest_market_date,
-            tickers=ticker_universe,
-        )
+        nasdaq_catalogue = set(_load_metadata_file_map(NASDAQ_METADATA_PATH))
+        ticker_universe = [
+            ticker for ticker in ticker_universe if ticker in nasdaq_catalogue
+        ]
     estimated_ticker_count = len(ticker_universe)
     total_work_items = total_strategies * estimated_ticker_count
     strategy_concurrency, ticker_workers = _backtest_matrix_worker_plan(
@@ -6504,18 +6824,25 @@ async def get_chart(
     # active use; previously only DSLX replaced the generic control-panel
     # EMA overlays, causing a legacy High/Low pair to be rendered as one
     # close-based curve instead.
-    source_ema_matches = [
-        *re.findall(
+    source_ema_matches = list(
+        re.findall(
             r"\bema_(open|high|low|close)\s*\(\s*(\d+)\s*\)",
             strategy_content,
             re.IGNORECASE,
-        ),
-        *re.findall(
-            r"\b(?:candle\.)?ema\s*\(\s*[\"'](open|high|low|close)[\"']\s*,\s*(\d+)\s*\)",
-            strategy_content,
-            re.IGNORECASE,
-        ),
-    ]
+        )
+    )
+    for arguments in re.findall(
+        r"\b(?:candle\.)?ema\s*\(([^)]*)\)",
+        strategy_content,
+        re.IGNORECASE,
+    ):
+        source_ema_matches.extend(
+            re.findall(
+                r"[\"'](open|high|low|close)[\"']\s*,\s*(\d+)",
+                arguments,
+                re.IGNORECASE,
+            )
+        )
     strategy_ema_specs = [
         {"source": source.lower(), "period": int(period)}
         for source, period in source_ema_matches

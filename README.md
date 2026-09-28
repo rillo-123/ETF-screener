@@ -296,7 +296,50 @@ Choose based on your workflow:
 
 ### Automated Refresh
 
-The project includes an auto-refresh system designed to run at logon (via Task Scheduler).
+The Issue-023 continuous runner refreshes the configured universes, evaluates the
+explicitly listed DSLX jobs, and atomically publishes the newest-date matches to
+`data/continuous/latest_matches.csv`. Configure it in
+`config/continuous_runner.json`.
+
+The configuration's `mode` is used when no mode flag is supplied. Command-line
+`--once` or `--continuous` explicitly overrides it. Runner logs rotate at the
+configured size/count and redact common API-key, token, secret, and bearer-token
+forms before writing.
+
+```powershell
+# Validate without refreshing or screening
+etfs-continuous --config config/continuous_runner.json --validate-config
+
+# Run one complete cycle
+etfs-continuous --config config/continuous_runner.json --once
+
+# Keep running until stopped
+etfs-continuous --config config/continuous_runner.json --continuous
+```
+
+The dashboard's **Load Precomputed Matches** button reads this CSV without
+starting a refresh or DSLX evaluation. The CSV is a current snapshot: only rows
+from the newest entry date are retained, and a successful no-match cycle writes
+a header-only file.
+
+For Windows, run `src/ETF_screener/scripts/setup-auto-refresh-task.ps1` as an
+administrator. It installs an idempotent, hidden, at-logon Task Scheduler entry
+with overlapping instances disabled. This is the supported service-like setup
+and has no additional Python dependency.
+
+A true Windows Service can host the same command with a service wrapper such as
+WinSW or NSSM:
+
+```text
+.venv\Scripts\python.exe -m ETF_screener.continuous_runner
+  --config config\continuous_runner.json --continuous
+```
+
+Set the service working directory to the repository root, redirect output to a
+bounded log, and configure stop to send process termination so the runner can
+finish its graceful shutdown. The repository intentionally keeps this wrapper
+external: the core runner is portable and does not require Windows-only service
+APIs.
 
 To start the quiet refresh worker manually in the background, run:
 
@@ -306,9 +349,10 @@ scripts\run-background-refresh.bat
 
 It uses the project virtual environment, refreshes Xetra, Sweden, and Nasdaq data, and prunes market-data rows older than 365 days. Progress is written to `logs\startup-refresh.log`.
 
-- **`auto-refresh.ps1`**: The main PowerShell script that runs a shallow refresh (last 30 days) and generates a swing trading hotlist.
+- **`auto-refresh.ps1`**: Thin launcher for the continuous runner.
 - **`auto-refresh.bat`**: A launcher for the PowerShell script.
-- **Progress Tracking**: The script displays a live progress bar in a terminal window and logs detailed output to `logs/auto-refresh.log`.
+- **Progress Tracking**: Status is written to `data/continuous/status.json` and
+  output is logged to `logs/continuous-runner.log`.
 
 **Key concept**: `--depth` specifies how many days of history to keep, counting *back from today*.
 - `--depth 365` = fetch/maintain data from 365 days ago until today
@@ -830,6 +874,19 @@ Popular large-cap XETRA ETFs for swing trading:
 ```powershell
 .\run.ps1 -Tests
 ```
+
+PowerShell scripts use Pester 5. Install or update the current-user copy once,
+then run the PowerShell suite directly:
+
+```powershell
+.\scripts\install-pester.ps1
+.\scripts\run_pester.ps1
+```
+
+Use `.\run.ps1 -Tests -Pester` to run pytest followed by Pester. Pester is also
+included automatically in `.\run.ps1 -Tests -Full`, `-All`, and
+`-QualityGate`. Tests live in `tests/powershell/` and do not create scheduled
+tasks, start persistent processes, or perform market-data refreshes.
 
 Or run specific tests:
 

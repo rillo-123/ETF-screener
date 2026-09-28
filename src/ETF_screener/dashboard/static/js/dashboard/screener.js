@@ -289,6 +289,101 @@ function resetScanUI() {
   updateScanActionButtonsState();
 }
 
+async function loadContinuousMatches() {
+  const button = document.getElementById("load-continuous-matches-btn");
+  const statusNode = document.getElementById("continuous-matches-status");
+  const list = document.getElementById("ticker-list");
+  const countNode = document.getElementById("match-count");
+  const strategyFilter = document.getElementById("continuous-strategy-filter");
+  const scopeFilter = document.getElementById("continuous-scope-filter");
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Loading Snapshot…";
+  }
+  if (list) {
+    list.innerHTML = '<div class="p-4 text-center text-sm italic text-slate-400">Loading precomputed matches…</div>';
+  }
+  try {
+    const query = new URLSearchParams();
+    if (strategyFilter?.value) query.set("strategy", strategyFilter.value);
+    if (scopeFilter?.value) query.set("scan_scope", scopeFilter.value);
+    const endpoint = `/api/continuous-matches${query.size ? `?${query}` : ""}`;
+    const response = await fetch(endpoint, { cache: "no-store" });
+    const payload = await response.json();
+    if (!response.ok) {
+      throw new Error(payload.detail || "Precomputed matches are unavailable");
+    }
+    const matches = Array.isArray(payload.matches) ? payload.matches : [];
+    const updateFilter = (select, values, allLabel) => {
+      if (!select || !Array.isArray(values)) return;
+      const selected = select.value;
+      select.replaceChildren(new Option(allLabel, ""));
+      values.forEach((value) => select.add(new Option(value, value)));
+      select.value = values.includes(selected) ? selected : "";
+    };
+    updateFilter(strategyFilter, payload.strategies, "All strategies");
+    updateFilter(scopeFilter, payload.scan_scopes, "All scopes");
+    if (countNode) countNode.textContent = String(matches.length);
+    setLastScreenMatches(matches, {
+      strategy_name: "Continuous CSV snapshot",
+      preset_name: "",
+      scan_scope: "continuous",
+      ticker_list: "",
+      source: "continuous_csv",
+    });
+    lastScreenCandidatePool = [];
+    lastScreenScanFilters = null;
+
+    if (statusNode) {
+      const requiredDates = Array.isArray(payload.required_market_dates)
+        ? payload.required_market_dates.join(", ")
+        : "unknown";
+      const detail = `Entry ${payload.entry_date || "none"} · scanned ${payload.scan_time || "unknown"} · required market date ${requiredDates}`;
+      statusNode.classList.remove("hidden");
+      statusNode.className = payload.is_stale
+        ? "rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800"
+        : "rounded-lg border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-800";
+      statusNode.textContent = `${String(payload.state || "unknown").toUpperCase()} · ${detail}`;
+    }
+
+    if (matches.length) {
+      setTickerSelectUniverse(matches.map((item) => ({
+        ticker: item.ticker,
+        label: item.name || item.ticker,
+      })));
+      renderTickerSelectOptions({ preserveSelection: true });
+    }
+    if (list) {
+      list.innerHTML = "";
+      if (!matches.length) {
+        list.innerHTML = '<div class="p-4 text-center text-sm italic text-slate-400">The current precomputed snapshot contains no matches.</div>';
+      } else {
+        matches.slice(0, 200).forEach((item, index) => {
+          list.appendChild(createScreenMatchCard(item, index));
+        });
+      }
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (list) {
+      list.replaceChildren();
+      const errorNode = document.createElement("div");
+      errorNode.className = "p-3 text-xs text-red-500";
+      errorNode.textContent = `Precomputed result error: ${message}`;
+      list.appendChild(errorNode);
+    }
+    if (statusNode) {
+      statusNode.className = "rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700";
+      statusNode.textContent = `UNAVAILABLE · ${message}`;
+    }
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = "Load Precomputed Matches";
+    }
+  }
+}
+
 async function runScreen(customDsl = null) {
   const typedDsl = document.getElementById("screen-dsl-editor")?.value.trim() || "";
   customDsl = String(customDsl || typedDsl).trim() || null;

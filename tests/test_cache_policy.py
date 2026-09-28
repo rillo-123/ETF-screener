@@ -34,7 +34,9 @@ def test_price_write_failure_preserves_existing_history(tmp_path, monkeypatch):
     pd.testing.assert_frame_equal(storage.load_etf_data("AAA"), original)
 
 
-def test_nasdaq_focus_is_shared_and_explicit_override_wins(tmp_path, monkeypatch):
+def test_nasdaq_refresh_uses_full_catalogue_and_explicit_override_wins(
+    tmp_path, monkeypatch
+):
     import json
     from ETF_screener import market_data_service as service
 
@@ -44,11 +46,15 @@ def test_nasdaq_focus_is_shared_and_explicit_override_wins(tmp_path, monkeypatch
     assert service.filter_low_vitality_nasdaq_tickers(None, None, ["AAA", "CCC"]) == [
         "AAA"
     ]
+    catalogue = tmp_path / "nasdaq.json"
+    catalogue.write_text(
+        json.dumps({"AAA": {"status": "active"}, "CCC": {"status": "active"}})
+    )
     refresher = object.__new__(service.MarketDataRefresher)
-    refresher.etfs_file = tmp_path / "nasdaq.json"
+    refresher.etfs_file = catalogue
     refresher.tracked_tickers_override = None
     monkeypatch.setattr(refresher, "_load_blacklist", lambda: {"BBB"})
-    assert refresher._load_tracked_tickers() == ["AAA"]
+    assert refresher._load_tracked_tickers() == ["AAA", "CCC"]
     refresher.tracked_tickers_override = ["CCC"]
     assert refresher._load_tracked_tickers() == ["CCC"]
 

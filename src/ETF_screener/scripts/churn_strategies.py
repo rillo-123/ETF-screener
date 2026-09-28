@@ -11,7 +11,6 @@ from ETF_screener.backtester import (
     profit_target_outcomes,
 )
 from ETF_screener.indicators import calculate_rsi
-from ETF_screener.market_data_service import filter_low_vitality_nasdaq_tickers
 import pandas as pd
 import os
 import argparse
@@ -22,6 +21,7 @@ from pathlib import Path
 from typing import Dict, List
 
 BLACKLIST_PATH = Path("config") / "blacklist.json"
+NASDAQ_METADATA_PATH = Path("config") / "nasdaq.json"
 STRATEGY_EVAL_CACHE_VERSION = "strategy_eval_v9"
 logger = logging.getLogger(__name__)
 
@@ -46,6 +46,21 @@ def _cached_blacklist_tickers() -> set[str]:
     if isinstance(raw, list):
         return {str(ticker).upper() for ticker in raw}
     return set()
+
+
+@lru_cache(maxsize=1)
+def _cached_nasdaq_catalogue_tickers() -> set[str]:
+    """Return official Nasdaq catalogue identities without strategy policy."""
+    if not NASDAQ_METADATA_PATH.exists():
+        return set()
+    try:
+        with open(NASDAQ_METADATA_PATH, "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except Exception:
+        return set()
+    if not isinstance(raw, dict):
+        return set()
+    return {str(ticker).upper() for ticker in raw if str(ticker).strip()}
 
 
 def _strategy_eval_cache_dir() -> Path:
@@ -982,11 +997,9 @@ def evaluate_strategies(
     )
     scope_key = str(scan_scope or exchange or "").strip().lower()
     if scope_key in {"nasdaq", "us", "usa", "us_stocks", "us-stocks"}:
-        tickers = filter_low_vitality_nasdaq_tickers(
-            db_path=str(backtester.db_path),
-            latest_market_date=latest_market_date,
-            tickers=tickers,
-        )
+        nasdaq_catalogue = _cached_nasdaq_catalogue_tickers()
+        if nasdaq_catalogue:
+            tickers = [ticker for ticker in tickers if ticker in nasdaq_catalogue]
     strategies = _load_strategy_specs(
         backtester,
         strategy_path=strategy_path,

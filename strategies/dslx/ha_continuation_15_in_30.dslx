@@ -1,0 +1,50 @@
+universe liquid_selected {
+  from universe.selected
+  require liquidity {
+    avg_turnover(20) >= 1_000_000
+    median_turnover(20) >= 500_000
+    active_sessions(20) >= 20
+  }
+}
+
+strategy ha_continuation_15_in_30 {
+  source universe.liquid_selected
+  candles timeframe "1d" as heikin_ashi
+  scan latest
+
+  candle ema_touch {
+    when =>
+      is_green
+      && ema("high", 20).body_intersects
+  }
+
+  candle continuation {
+    when =>
+      is_green
+      && close > ema_touch.high
+      && slope(rsi(21), 3) > 0
+      # Discovery-period successes concentrated in higher-volatility
+      # continuation candles. Five percent was frozen before validation.
+      && atr(14) / close >= 0.05
+      && volume >= volume_ema(20)
+  }
+
+  candle follow_through {
+    when =>
+      is_green
+      && close > continuation.close
+      && volume >= volume_ema(20)
+  }
+
+  entrystruct {
+    ema_touch
+    continuation
+    follow_through
+    at follow_through.close
+  }
+
+  exitstruct { pass }
+}
+
+let matches = ha_continuation_15_in_30.run()
+matches.show()

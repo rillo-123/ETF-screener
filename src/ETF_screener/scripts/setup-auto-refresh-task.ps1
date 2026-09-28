@@ -1,5 +1,4 @@
-# Setup automated ETF database refresh at logon
-# This script creates a Windows Task Scheduler task to run auto-refresh.ps1 at logon
+# Install the Issue-023 continuous runner at logon.
 # Run this script with admin privileges: powershell -ExecutionPolicy Bypass -File setup-auto-refresh-task.ps1
 
 $ErrorActionPreference = "Stop"
@@ -12,20 +11,21 @@ if (-not $isAdmin) {
 }
 
 # Get project root
-$projectRoot = Split-Path -Parent $MyInvocation.MyCommand.Definition
-$refreshScript = Join-Path $projectRoot "auto-refresh.ps1"
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
+$projectRoot = [System.IO.Path]::GetFullPath((Join-Path $scriptDir "..\..\.."))
+$refreshScript = Join-Path $scriptDir "auto-refresh.ps1"
 
 if (-not (Test-Path $refreshScript)) {
     Write-Error "auto-refresh.ps1 not found at $refreshScript"
     exit 1
 }
 
-Write-Host "📋 Setting up auto-refresh scheduled task..." -ForegroundColor Cyan
+Write-Host "Setting up auto-refresh scheduled task..." -ForegroundColor Cyan
 
 # Task details
 $taskName = "ETF Screener Auto-Refresh"
-$taskDescription = "Automatically refresh ETF database on logon"
-$taskPath = "\ETF Screener\"
+$taskDescription = "Continuously refresh ETF universes and publish configured DSLX matches"
+$taskPath = '\ETF Screener\'
 $fullTaskPath = "{0}{1}" -f $taskPath, $taskName
 
 # Get current user
@@ -38,11 +38,17 @@ if ($existingTask) {
     Unregister-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Confirm:$false | Out-Null
 }
 
-# Create task folder
-$taskFolder = Get-ScheduledTaskFolder -Path "\" -ErrorAction SilentlyContinue
-if (-not (Test-Path "Microsoft.PowerShell.Core\FileSystem::\\?$\SYSTEM\CurrentControlSet\Services\Schedule\TaskScheduler\Tree$taskPath")) {
-    $taskFolder.CreateFolder($taskPath.Trim("\")) | Out-Null
-    Write-Host "✓ Created task folder: $taskPath" -ForegroundColor Green
+# Create the Task Scheduler folder when it does not already exist.
+# The ScheduledTasks module has no Get-ScheduledTaskFolder cmdlet, so use the
+# supported Task Scheduler COM API for folder management.
+$scheduleService = New-Object -ComObject "Schedule.Service"
+$scheduleService.Connect()
+$rootTaskFolder = $scheduleService.GetFolder('\')
+try {
+    $null = $scheduleService.GetFolder($taskPath)
+} catch {
+    $null = $rootTaskFolder.CreateFolder($taskPath.Trim([char]92))
+    Write-Host "[OK] Created task folder: $taskPath" -ForegroundColor Green
 }
 
 # Create task trigger (at logon)
@@ -53,7 +59,7 @@ $psArgs = "-ExecutionPolicy Bypass -NoProfile -WindowStyle Hidden -File `"{0}`""
 $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $psArgs
 
 # Create task settings
-$settings = New-ScheduledTaskSettingsSet -MultipleInstances Parallel -StartWhenAvailable -RunOnlyIfNetworkAvailable
+$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -RunOnlyIfNetworkAvailable -ExecutionTimeLimit ([TimeSpan]::Zero)
 
 # Register the task
 try {
@@ -68,10 +74,10 @@ try {
         -RunLevel Highest `
         -Force | Out-Null
     
-    Write-Host "✓ Task created successfully" -ForegroundColor Green
+    Write-Host "[OK] Task created successfully" -ForegroundColor Green
     Write-Host "  Task Name: $fullTaskPath" -ForegroundColor White
     Write-Host "  Trigger: At logon for user $currentUser" -ForegroundColor White
-    Write-Host "  Action: Run auto-refresh.ps1" -ForegroundColor White
+    Write-Host "  Action: Run the continuous runner" -ForegroundColor White
     
 } catch {
     Write-Error "Failed to create scheduled task: $_"
@@ -79,15 +85,15 @@ try {
 }
 
 Write-Host ""
-Write-Host "📊 Auto-refresh is now enabled!" -ForegroundColor Green
+Write-Host "Auto-refresh is now enabled!" -ForegroundColor Green
 Write-Host ""
 Write-Host "Details:" -ForegroundColor Cyan
-Write-Host "  ✓ Runs every time you log on to Windows"
-Write-Host "  ✓ Keeps 30 days of history (shallow refresh - 2-3 min)"
-Write-Host "  ✓ Logs to: logs\auto-refresh.log"
+Write-Host "  [OK] Starts once at logon and prevents overlapping instances"
+Write-Host "  [OK] Uses config\continuous_runner.json"
+Write-Host "  [OK] Logs to: logs\continuous-runner.log"
 Write-Host ""
 Write-Host "To view the log:" -ForegroundColor Cyan
-Write-Host "  Get-Content .\logs\auto-refresh.log -Tail 20"
+Write-Host "  Get-Content .\logs\continuous-runner.log -Tail 20"
 Write-Host ""
 Write-Host "To disable:" -ForegroundColor Cyan
 Write-Host "  Unregister-ScheduledTask -TaskPath '\ETF Screener\' -TaskName 'ETF Screener Auto-Refresh' -Confirm:`$false"

@@ -18,10 +18,16 @@ def test_dslx_source_aware_ema_calls_are_extracted_for_chart_overlays():
     plotter = InteractivePlotter()
 
     specs = plotter._extract_ema_specs(
-        'candle.ema("low", 20) < candle.ema("high", 20) && candle.ema(200) > 0'
+        'candle.ema("low", 20, "high", 20).body_within '
+        '&& candle.ema("close", 50) > 0 && candle.ema(200) > 0'
     )
 
-    assert specs == [(20, "low"), (20, "high"), (200, "close")]
+    assert specs == [
+        (20, "low"),
+        (20, "high"),
+        (50, "close"),
+        (200, "close"),
+    ]
 
 
 def test_dslx_stoch_rsi_chart_uses_displayed_heikin_ashi_close():

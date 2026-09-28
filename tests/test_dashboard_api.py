@@ -6,10 +6,12 @@ import threading
 import time
 from datetime import datetime
 from io import StringIO
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
+import pytest
 from fastapi.testclient import TestClient
 
 from ETF_screener import screener_controls
@@ -495,6 +497,199 @@ def test_screen_presets_endpoint_returns_defaults():
     assert isinstance(data["presets"], list)
 
 
+def test_continuous_matches_endpoint_reads_csv_without_running_work(
+    monkeypatch, tmp_path
+):
+    from ETF_screener.continuous_runner import (
+        CSV_SCHEMA_VERSION,
+        DSLXJob,
+        RunnerConfig,
+        publish_match_csv,
+    )
+
+    csv_path = tmp_path / "latest.csv"
+    status_path = tmp_path / "status.json"
+    config = RunnerConfig(
+        path=tmp_path / "config.json",
+        enabled=True,
+        cycle_interval_seconds=3600,
+        retry_initial_seconds=60,
+        retry_max_seconds=900,
+        universes=("nasdaq",),
+        refresh={},
+        jobs=(
+            DSLXJob(
+                "compression",
+                Path("strategies/dslx/ha_compression_breakout.dslx").resolve(),
+                "nasdaq",
+            ),
+        ),
+        matches_csv=csv_path,
+        status_json=status_path,
+        results_dir=tmp_path / "history",
+        history_limit=2,
+        lock_file=tmp_path / "runner.lock",
+    )
+    publish_match_csv(
+        csv_path,
+        [
+            {
+                "schema_version": CSV_SCHEMA_VERSION,
+                "entry_date": "2026-09-25",
+                "ticker": "AAA",
+                "name": "Alpha",
+                "strategy": "ha_compression_breakout",
+                "job_name": "compression",
+                "scan_scope": "nasdaq",
+                "entry_price": 12.5,
+                "signal_age": 0,
+                "scan_time": pd.Timestamp.now(tz="UTC").isoformat(),
+                "required_market_date": "2026-09-25",
+                "status": "Entry Signal",
+                "open": 12,
+                "high": 13,
+                "low": 11,
+                "close": 12.5,
+                "volume": 1000,
+                "rsi": 55,
+                "candles_json": '[{"name":"breakout"}]',
+            }
+        ],
+    )
+    status_path.write_text(json.dumps({"phase": "idle"}), encoding="utf-8")
+    monkeypatch.setattr(app_fast, "load_runner_config", lambda _path: config)
+    monkeypatch.setattr(
+        app_fast,
+        "MarketDataRefresher",
+        lambda *_args, **_kwargs: pytest.fail("CSV read must not refresh"),
+    )
+    monkeypatch.setattr(
+        app_fast,
+        "DSLXProgramInterpreter",
+        lambda *_args, **_kwargs: pytest.fail("CSV read must not run DSLX"),
+    )
+    app_fast._load_continuous_match_csv.cache_clear()
+
+    response = client.get("/api/continuous-matches?scan_scope=nasdaq")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["state"] == "current"
+    assert payload["is_stale"] is False
+    assert payload["entry_date"] == "2026-09-25"
+    assert payload["matches"][0]["ticker"] == "AAA"
+    assert payload["matches"][0]["candles"] == [{"name": "breakout"}]
+
+
+def test_continuous_matches_endpoint_reports_missing_and_malformed(
+    monkeypatch, tmp_path
+):
+    from ETF_screener.continuous_runner import DSLXJob, RunnerConfig
+
+    config = RunnerConfig(
+        path=tmp_path / "config.json",
+        enabled=True,
+        cycle_interval_seconds=3600,
+        retry_initial_seconds=60,
+        retry_max_seconds=900,
+        universes=("nasdaq",),
+        refresh={},
+        jobs=(DSLXJob("simple", Path("strategies/dslx/simple_green.dslx"), "nasdaq"),),
+        matches_csv=tmp_path / "missing.csv",
+        status_json=tmp_path / "status.json",
+        results_dir=tmp_path / "history",
+        history_limit=2,
+        lock_file=tmp_path / "runner.lock",
+    )
+    monkeypatch.setattr(app_fast, "load_runner_config", lambda _path: config)
+
+    missing = client.get("/api/continuous-matches")
+    assert missing.status_code == 200
+    assert missing.json()["state"] == "unavailable"
+
+    config.matches_csv.write_text("wrong,column\n1,2\n", encoding="utf-8")
+    app_fast._load_continuous_match_csv.cache_clear()
+    malformed = client.get("/api/continuous-matches")
+    assert malformed.status_code == 503
+    assert malformed.json()["state"] == "malformed"
+
+
+def test_continuous_matches_empty_successful_snapshot_is_fresh(monkeypatch, tmp_path):
+    from ETF_screener.continuous_runner import DSLXJob, RunnerConfig, publish_match_csv
+
+    config = RunnerConfig(
+        path=tmp_path / "config.json",
+        enabled=True,
+        cycle_interval_seconds=3600,
+        retry_initial_seconds=60,
+        retry_max_seconds=900,
+        universes=("nasdaq",),
+        refresh={},
+        jobs=(DSLXJob("simple", Path("strategies/dslx/simple_green.dslx"), "nasdaq"),),
+        matches_csv=tmp_path / "latest.csv",
+        status_json=tmp_path / "status.json",
+        results_dir=tmp_path / "history",
+        history_limit=2,
+        lock_file=tmp_path / "runner.lock",
+    )
+    publish_match_csv(config.matches_csv, [])
+    completed = pd.Timestamp.now(tz="UTC").isoformat()
+    config.status_json.write_text(
+        json.dumps({"phase": "idle", "last_successful_cycle": completed}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(app_fast, "load_runner_config", lambda _path: config)
+    app_fast._load_continuous_match_csv.cache_clear()
+
+    response = client.get("/api/continuous-matches")
+
+    assert response.status_code == 200
+    assert response.json()["state"] == "empty"
+    assert response.json()["is_stale"] is False
+    assert response.json()["scan_time"] == completed
+
+
+def test_continuous_matches_rejects_invalid_typed_row(monkeypatch, tmp_path):
+    from ETF_screener.continuous_runner import DSLXJob, RunnerConfig
+
+    config = RunnerConfig(
+        path=tmp_path / "config.json",
+        enabled=True,
+        cycle_interval_seconds=3600,
+        retry_initial_seconds=60,
+        retry_max_seconds=900,
+        universes=("nasdaq",),
+        refresh={},
+        jobs=(DSLXJob("simple", Path("strategies/dslx/simple_green.dslx"), "nasdaq"),),
+        matches_csv=tmp_path / "latest.csv",
+        status_json=tmp_path / "status.json",
+        results_dir=tmp_path / "history",
+        history_limit=2,
+        lock_file=tmp_path / "runner.lock",
+    )
+    fields = list(app_fast.CONTINUOUS_MATCH_COLUMNS)
+    row = {field: "" for field in fields}
+    row.update(
+        schema_version=app_fast.CONTINUOUS_MATCH_SCHEMA_VERSION,
+        entry_date="2026-09-25",
+        ticker="AAA",
+        strategy="simple",
+        job_name="simple",
+        scan_scope="nasdaq",
+        signal_age="not-a-number",
+        candles_json="[]",
+    )
+    pd.DataFrame([row], columns=fields).to_csv(config.matches_csv, index=False)
+    monkeypatch.setattr(app_fast, "load_runner_config", lambda _path: config)
+    app_fast._load_continuous_match_csv.cache_clear()
+
+    response = client.get("/api/continuous-matches")
+
+    assert response.status_code == 503
+    assert response.json()["state"] == "malformed"
+    assert "signal_age" in response.json()["detail"]
+
+
 def test_screen_endpoint_uses_control_screening_when_no_strategy(monkeypatch, tmp_path):
     monkeypatch.setattr(app_fast, "_latest_market_date_for", lambda _db: "2026-07-08")
     monkeypatch.setattr(
@@ -622,7 +817,17 @@ def test_screen_endpoint_applies_dslx_named_liquidity_universe(monkeypatch):
     )
 
     assert response.status_code == 200
-    assert [item["ticker"] for item in response.json()["matches"]] == ["LIQ.DE"]
+    payload = response.json()
+    assert [item["ticker"] for item in payload["matches"]] == ["LIQ.DE"]
+    assert payload["universe_counts"] == {
+        "catalogue_symbols": 2,
+        "host_eligible_symbols": 2,
+        "symbols_with_usable_data": 2,
+        "stale_symbols_rejected": 0,
+        "required_market_date": None,
+        "dslx_liquidity_rejected": 1,
+        "strategy_evaluated": 1,
+    }
     events = client.get(
         "/api/screen/events",
         params={"run_id": "dslx-live-events"},
@@ -683,8 +888,11 @@ def test_structural_dslx_screen_reuses_cached_result(monkeypatch, tmp_path):
     assert calls == ["AAA"]
 
 
-def test_structural_dslx_screen_applies_focused_nasdaq_gate(monkeypatch, tmp_path):
+def test_structural_dslx_screen_does_not_apply_focused_nasdaq_gate(
+    monkeypatch, tmp_path
+):
     frame = _make_fake_ohlcv("FOCUS", n=30)
+    frame["Date"] = pd.bdate_range(end="2026-09-04", periods=len(frame))
     loaded = []
 
     class _FakeDb:
@@ -703,13 +911,22 @@ def test_structural_dslx_screen_applies_focused_nasdaq_gate(monkeypatch, tmp_pat
     )
     monkeypatch.setattr(
         app_fast,
+        "_load_metadata_file_map",
+        lambda path: (
+            {"FOCUS": {"name": "Focus"}, "OUTSIDE": {"name": "Outside"}}
+            if path == app_fast.NASDAQ_METADATA_PATH
+            else {}
+        ),
+    )
+    monkeypatch.setattr(
+        app_fast,
         "filter_tickers_by_exchange_and_list",
         lambda tickers, **_kwargs: list(tickers),
     )
     monkeypatch.setattr(
         app_fast,
         "filter_low_vitality_nasdaq_tickers",
-        lambda **kwargs: [ticker for ticker in kwargs["tickers"] if ticker == "FOCUS"],
+        lambda **_kwargs: pytest.fail("DSLX must own Nasdaq liquidity filtering"),
     )
     monkeypatch.setattr(app_fast, "_cached_etf_metadata_map", lambda: {})
     monkeypatch.setattr(app_fast, "_screen_cache_dir", lambda: cache_dir)
@@ -734,8 +951,86 @@ def test_structural_dslx_screen_applies_focused_nasdaq_gate(monkeypatch, tmp_pat
     )
 
     assert response.status_code == 200
-    assert response.json()["total_candidates"] == 1
-    assert loaded == ["FOCUS"]
+    payload = response.json()
+    assert payload["total_candidates"] == 2
+    assert [item["ticker"] for item in payload["matches"]] == ["FOCUS", "OUTSIDE"]
+    assert payload["universe_counts"] == {
+        "catalogue_symbols": 2,
+        "host_eligible_symbols": 2,
+        "symbols_with_usable_data": 2,
+        "stale_symbols_rejected": 0,
+        "required_market_date": "2026-09-04",
+        "dslx_liquidity_rejected": 0,
+        "strategy_evaluated": 2,
+    }
+    assert loaded == ["FOCUS", "OUTSIDE"]
+
+
+def test_structural_nasdaq_dslx_rejects_stale_symbol_before_scan(monkeypatch, tmp_path):
+    fresh = _make_fake_ohlcv("FRESH", n=30)
+    fresh["Date"] = pd.bdate_range(end="2026-09-24", periods=len(fresh))
+    stale = _make_fake_ohlcv("STALE", n=30)
+    stale["Date"] = pd.bdate_range(end="2026-09-22", periods=len(stale))
+
+    class _FakeDb:
+        db_path = "fake.db"
+
+        def get_etf_data(self, ticker):
+            return {"FRESH": fresh, "STALE": stale}[ticker]
+
+    cache_dir = tmp_path / "screen-cache"
+    cache_dir.mkdir()
+    monkeypatch.setattr(app_fast, "get_db", lambda: _FakeDb())
+    monkeypatch.setattr(app_fast, "_latest_market_date_for", lambda _db: "2026-09-24")
+    monkeypatch.setattr(
+        app_fast,
+        "_load_metadata_file_map",
+        lambda path: (
+            {"FRESH": {"name": "Fresh"}, "STALE": {"name": "Stale"}}
+            if path == app_fast.NASDAQ_METADATA_PATH
+            else {}
+        ),
+    )
+    monkeypatch.setattr(
+        app_fast,
+        "filter_tickers_by_exchange_and_list",
+        lambda tickers, **_kwargs: list(tickers),
+    )
+    monkeypatch.setattr(app_fast, "_cached_etf_metadata_map", lambda: {})
+    monkeypatch.setattr(app_fast, "_screen_cache_dir", lambda: cache_dir)
+    app_fast._load_cached_screen_result.cache_clear()
+    source = """
+      strategy fresh_only {
+        scan within 3 candles
+        candle positive { when => close > 0 }
+        entrystruct { positive }
+        exitstruct { pass }
+      }
+      let matches = fresh_only.run()
+      matches.show()
+    """
+
+    response = client.get(
+        "/api/screen",
+        params={
+            "request_id": "fresh-nasdaq-only",
+            "scan_scope": "nasdaq",
+            "dsl_content": source,
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert {item["ticker"] for item in payload["matches"]} == {"FRESH"}
+    assert payload["universe_counts"] == {
+        "catalogue_symbols": 2,
+        "host_eligible_symbols": 2,
+        "symbols_with_usable_data": 1,
+        "stale_symbols_rejected": 1,
+        "required_market_date": "2026-09-24",
+        "dslx_liquidity_rejected": 0,
+        "strategy_evaluated": 1,
+    }
 
 
 def test_screen_reports_dslx_validation_errors_without_a_generic_server_error():
@@ -952,7 +1247,13 @@ def test_dslx_editor_lists_and_loads_file_backed_scripts():
         "simple_green",
         "ha_breakout",
         "ha_compression_breakout",
+        "ha_compression_breakout_headroom",
+        "ha_continuation_15_in_30",
+        "ha_continuation_15_in_30_recent",
         "ha_red_to_green",
+        "ha_trend_continuation",
+        "ha_trend_continuation2",
+        "ha_trend_continuation_tightened",
     }.issubset(strategy_names)
     assert set(client.get("/api/strategies").json()) == strategy_names
 
@@ -2943,6 +3244,38 @@ def test_get_chart_renders_legacy_source_aware_ema_pair():
                 "dsl_content": "FILTER: close > ema_high(20) AND close > ema_low(20)",
             },
         )
+    assert response.status_code == 200
+    fig = json.loads(response.json()["figure"])
+    traces_by_name = {str(trace.get("name", "")): trace for trace in fig["data"]}
+    assert "EMA 20 High" in traces_by_name
+    assert "EMA 20 Low" in traces_by_name
+    assert traces_by_name["EMA 20 Low"]["fill"] == "tonexty"
+    assert traces_by_name["EMA 20 Low"]["fillcolor"] == "rgba(96, 165, 250, 0.18)"
+
+
+def test_get_chart_renders_dslx_four_argument_ema_channel():
+    """A DSLX EMA low/high band must render both edges and the filled channel."""
+    source = """
+      strategy channel {
+        candles timeframe "1d" as heikin_ashi
+        candle inside {
+          when => ema("low", 20, "high", 20).body_within
+        }
+        entrystruct { inside }
+        exitstruct { pass }
+      }
+      let matches = channel.run()
+      matches.show()
+    """
+    with patch(
+        "ETF_screener.dashboard.app_fast.MarketDataRefresher.refresh_ticker_data",
+        return_value=add_indicators(_make_fake_ohlcv("EMABAND.TEST")),
+    ):
+        response = client.get(
+            "/api/chart/EMABAND.TEST",
+            params={"days": 30, "dsl_content": source},
+        )
+
     assert response.status_code == 200
     fig = json.loads(response.json()["figure"])
     traces_by_name = {str(trace.get("name", "")): trace for trace in fig["data"]}

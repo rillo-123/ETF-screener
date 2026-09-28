@@ -1,0 +1,68 @@
+universe liquid_selected {
+  from universe.selected
+  require liquidity {
+    avg_turnover(20) >= 1_000_000
+    median_turnover(20) >= 500_000
+    active_sessions(20) >= 20
+  }
+}
+
+strategy ha_compression_breakout_headroom {
+  source universe.liquid_selected
+  candles timeframe "1d" as heikin_ashi
+  scan latest
+
+  level overhead_resistance {
+    lookback 1_260
+    pivot_span 3
+    min_touches 2
+    min_separation 10
+    zone_width_atr 0.5
+    invalidate_closes 3
+    invalidation_atr 0.5
+  }
+
+  candle compression {
+    when =>
+      is_green
+      && ema("low", 20, "high", 20).body_within
+  }
+
+  candle breakout {
+    when =>
+      is_green
+      && open > compression.open
+      && ema("high", 20).body_intersects
+      && rsi(21) > 50
+      && slope(rsi(21), 3) > 0
+      && atr(14) / close >= 0.06
+      && trend(ema("close", 20), 20).r_squared >= 0.92
+      && volume > compression.volume * 1.5
+      && volume >= volume_ema(20)
+      && overhead_resistance.clear_to(close * 1.13, atr(14) * 0.5)
+
+    observe {
+      resistance_exists: overhead_resistance.exists
+      resistance_lower: overhead_resistance.lower
+      resistance_upper: overhead_resistance.upper
+      resistance_touches: overhead_resistance.touches
+      resistance_age_sessions: overhead_resistance.age_sessions
+      resistance_history_sessions: overhead_resistance.history_sessions
+      resistance_history_complete: overhead_resistance.history_complete
+      target_blocked: overhead_resistance.blocks(close * 1.13)
+      target_clear_with_buffer: overhead_resistance.clear_to(close * 1.13, atr(14) * 0.5)
+      target_headroom_pct: overhead_resistance.headroom_pct(close * 1.13)
+    }
+  }
+
+  entrystruct {
+    compression
+    breakout
+    at breakout.close
+  }
+
+  exitstruct { pass }
+}
+
+let matches = ha_compression_breakout_headroom.run()
+matches.show()

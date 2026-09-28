@@ -1,0 +1,53 @@
+universe liquid_selected {
+  from universe.selected
+  require liquidity {
+    avg_turnover(20) >= 1_000_000
+    median_turnover(20) >= 500_000
+    active_sessions(20) >= 20
+  }
+}
+
+strategy ha_trend_continuation_tightened {
+  source universe.liquid_selected
+  candles timeframe "1d" as heikin_ashi
+  scan latest
+
+  candle ema_touch {
+    when =>
+      is_green
+      && ema("high", 20).body_intersects
+  }
+
+  candle continuation {
+    when =>
+      is_green
+      && close > ema_touch.high
+      && slope(rsi(21), 3) > 0
+      && atr(14) / close >= 0.03
+      && volume >= volume_ema(20)
+  }
+
+  # The permissive baseline often fires while its recent price burst sits on
+  # top of a weak underlying trend. Require EMA-20 to have risen by at least
+  # 0.30% per session over the preceding ten sessions before accepting the
+  # second confirmation candle.
+  candle follow_through {
+    when =>
+      is_green
+      && close > continuation.close
+      && slope(ema("close", 20), 10) >= 0.30
+      && volume >= volume_ema(20)
+  }
+
+  entrystruct {
+    ema_touch
+    continuation
+    follow_through
+    at follow_through.close
+  }
+
+  exitstruct { pass }
+}
+
+let matches = ha_trend_continuation_tightened.run()
+matches.show()

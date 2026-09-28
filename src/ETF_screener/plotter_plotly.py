@@ -502,11 +502,15 @@ class InteractivePlotter:
             r"\bema_(open|high|low|close)\s*\(\s*(\d+)\s*\)", text
         ):
             add(int(period), source)
-        for source, period in re.findall(
-            r"\b(?:candle\.)?ema\s*\(\s*[\"'](open|high|low|close)[\"']\s*,\s*(\d+)\s*\)",
+        for arguments in re.findall(
+            r"\b(?:candle\.)?ema\s*\(([^)]*)\)",
             text,
         ):
-            add(int(period), source)
+            for source, period in re.findall(
+                r"[\"'](open|high|low|close)[\"']\s*,\s*(\d+)",
+                arguments,
+            ):
+                add(int(period), source)
         for period in re.findall(r"\b(?:candle\.)?ema\s*\(\s*(\d+)\s*\)", text):
             add(int(period), "close")
         for period in re.findall(r"\bema_(\d+)\b", text):

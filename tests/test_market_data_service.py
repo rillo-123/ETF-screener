@@ -5,6 +5,7 @@ from concurrent.futures import Future
 
 import pandas as pd
 
+from ETF_screener import market_data_service
 from ETF_screener.database import ETFDatabase
 from ETF_screener.delisting_tracker import DelistingTracker
 from ETF_screener.indicators import add_indicators
@@ -14,6 +15,43 @@ from ETF_screener.market_data_service import (
     filter_low_vitality_nasdaq_tickers,
 )
 from ETF_screener.storage import ParquetStorage
+
+
+def test_nasdaq_focus_is_refresh_priority_not_universe(monkeypatch, tmp_path):
+    db_path = tmp_path / "etfs.db"
+    nasdaq_path = tmp_path / "nasdaq.json"
+    focus_path = tmp_path / "nasdaq_focus.json"
+    blacklist_path = tmp_path / "blacklist.json"
+    nasdaq_path.write_text(
+        json.dumps(
+            {
+                "FOCUS": {"status": "active"},
+                "OUTSIDE": {"status": "active"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    focus_path.write_text(json.dumps({"tickers": ["FOCUS"]}), encoding="utf-8")
+    blacklist_path.write_text(json.dumps({}), encoding="utf-8")
+    real_get_paths = market_data_service.get_paths
+    monkeypatch.setattr(
+        market_data_service,
+        "get_paths",
+        lambda: {
+            **real_get_paths(),
+            "nasdaq_focus_file": str(focus_path),
+        },
+    )
+
+    refresher = MarketDataRefresher(
+        db_path=str(db_path),
+        etfs_file=str(nasdaq_path),
+        blacklist_file=str(blacklist_path),
+        storage=ParquetStorage(data_dir=str(tmp_path / "parquet")),
+    )
+
+    assert refresher._load_tracked_tickers() == ["FOCUS", "OUTSIDE"]
+    assert refresher._load_priority_tickers() == {"FOCUS"}
 
 
 def test_market_data_refresher_status_marks_stale_data(tmp_path):
@@ -928,11 +966,13 @@ def test_market_data_normalization_discards_incomplete_candles():
 def test_database_prunes_incomplete_candles(tmp_path):
     db = ETFDatabase(db_path=str(tmp_path / "etfs.db"))
     conn = db._get_connection()
-    conn.execute("""
+    conn.execute(
+        """
         INSERT INTO etf_data (ticker, date, open, high, low, close, volume)
         VALUES ('AAA.DE', '2026-08-27', 100, 101, 99, 100.5, 100000),
                ('AAA.DE', '2026-08-28', NULL, NULL, NULL, NULL, 120000)
-        """)
+        """
+    )
     conn.commit()
 
     deleted = db.prune_incomplete_data()

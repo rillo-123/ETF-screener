@@ -1377,6 +1377,26 @@ matches.show()</textarea>
                   Run Screener
                 </span>
               </button>
+              <button id="load-continuous-matches-btn" type="button" onclick="loadContinuousMatches()"
+                class="w-full rounded-xl border border-sky-300 bg-white px-4 py-2.5 text-sm font-bold text-sky-700 shadow-sm transition hover:bg-sky-50"
+                title="Load the continuous runner's precomputed CSV without refreshing or evaluating DSLX">
+                Load Precomputed Matches
+              </button>
+              <div class="grid grid-cols-2 gap-2">
+                <label class="text-[11px] font-semibold text-slate-600">Snapshot strategy
+                  <select id="continuous-strategy-filter" onchange="loadContinuousMatches()"
+                    class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs">
+                    <option value="">All strategies</option>
+                  </select>
+                </label>
+                <label class="text-[11px] font-semibold text-slate-600">Snapshot scope
+                  <select id="continuous-scope-filter" onchange="loadContinuousMatches()"
+                    class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs">
+                    <option value="">All scopes</option>
+                  </select>
+                </label>
+              </div>
+              <div id="continuous-matches-status" class="hidden rounded-lg border px-3 py-2 text-xs"></div>
               <button id="stop-run-btn" type="button" onclick="cancelScan()" disabled
                 class="hidden w-full rounded-xl border border-rose-300 bg-white px-4 py-2.5 text-sm font-bold text-rose-700 shadow-sm transition hover:bg-rose-50">
                 Stop Run

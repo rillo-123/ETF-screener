@@ -1,0 +1,73 @@
+universe liquid_selected {
+  from universe.selected
+  require liquidity {
+    avg_turnover(20) >= 1_000_000
+    median_turnover(20) >= 500_000
+    active_sessions(20) >= 20
+  }
+}
+
+strategy ha_trend_continuation {
+  source universe.liquid_selected
+  candles timeframe "1d" as heikin_ashi
+  scan latest
+
+  # The EMA stack must already have been bullish ten sessions ago. The fitted
+  # EMA-50 trend then confirms that this is an established, orderly advance
+  # rather than the first candle of a possible reversal.
+  candle pullback {
+    when =>
+      is_red
+      && close > ema("close", 50)
+      && ema("close", 20) > ema("close", 50)
+      && ema("close", 50) > ema("close", 200)
+      && previous(10).ema("close", 20) > previous(10).ema("close", 50)
+      && trend(ema("close", 50), 40).slope_pct >= 0.05
+      && trend(ema("close", 50), 40).r_squared >= 0.80
+      && low <= ema("high", 20)
+      && close >= ema("low", 20)
+  }
+
+  # Enter only when momentum resumes above the pullback high. The extension cap
+  # avoids chasing a recovery that has already moved too far from EMA-20.
+  candle continuation {
+    when =>
+      is_green
+      && close > pullback.high
+      && close > ema("high", 20)
+      && close / ema("close", 20) <= 1.05
+      && rsi(14) >= 55
+      && rsi(14) <= 65
+      && slope(rsi(14), 1) > 0
+      && atr(14) / close >= 0.03
+      && volume >= volume_ema(20)
+  }
+
+  # A second advancing candle confirms follow-through instead of treating the
+  # first rebound from the pullback as sufficient evidence of continuation.
+  candle follow_through {
+    when =>
+      is_green
+      && close > continuation.close
+      && close > ema("high", 20)
+      && close / ema("close", 20) <= 1.07
+      && rsi(14) >= 55
+      && rsi(14) <= 75
+      && slope(rsi(14), 1) > 0
+      && volume >= volume_ema(20)
+  }
+
+  entrystruct {
+    pullback
+    continuation
+    follow_through
+    at follow_through.close
+  }
+
+  # Research evaluates its configured target and horizon independently. Avoid
+  # implying that a static exit rule has been validated for this entry signal.
+  exitstruct { pass }
+}
+
+let matches = ha_trend_continuation.run()
+matches.show()

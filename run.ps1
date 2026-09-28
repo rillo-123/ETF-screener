@@ -28,6 +28,7 @@ param(
     [switch]$Coverage,
     [switch]$Black,
     [switch]$Bandit,
+    [switch]$Pester,
 
     [string]$StrategyPath = "strategies/",
     [string]$TickerFilter = "",
@@ -86,6 +87,7 @@ Usage:
   .\run.ps1 -Screener       # Start the dashboard server; open /?tab=screener manually
   .\run.ps1 -Tests -Parallel
   .\run.ps1 -Tests -Optimization # Fast DSLX screening optimization gate
+  .\run.ps1 -Tests -Pester       # Include PowerShell Pester tests
   .\run.ps1 -Discovery -StrategyPath strategies/ -Plot 1
   .\run.ps1 -StratFinder -StrategyPath strategies/ -Plot 1
   .\run.ps1 -MovieScan -TickerFilter '%ETF%'
@@ -140,6 +142,7 @@ switch ($launcherModes[0]) {
         if ($Coverage) { $args += '-Coverage' }
         if ($Black) { $args += '-Black' }
         if ($Bandit) { $args += '-Bandit' }
+        if ($Pester) { $args += '-Pester' }
         Invoke-Launcher -RelativePath 'scripts/run_all_tests.ps1' -Arguments $args
     }
     'discovery' {

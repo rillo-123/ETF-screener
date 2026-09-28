@@ -1,6 +1,51 @@
 
 # Progress
 
+## 2026-09-25
+
+- Completed Issue-023: the configured continuous runner now refreshes all
+  declared universes, evaluates only explicit DSLX jobs, and atomically
+  publishes a newest-entry-date snapshot plus heartbeat and bounded diagnostic
+  artifacts.
+- Added strict configuration and DSLX validation, single-instance locking,
+  cancellation, bounded retry/backoff, rotating redacted logs, per-job latest
+  results, and preservation of the last valid CSV across degraded cycles.
+- Added the `etfs-continuous` CLI, thin Task Scheduler launchers, service-hosting
+  documentation, and a read-only dashboard snapshot source with strategy/scope
+  filters and current/stale/empty/unavailable/malformed states.
+- The focused runner, dashboard, PowerShell, and cache-policy gate passes 149
+  tests; module-level config validation and `git diff --check` also pass.
+
+## 2026-09-20 22:44:27 +02:00
+
+- Completed Issue-021 as the intended direct comparison of alternative
+  single-candle EMA-20 compression states. The experiment changed only the
+  compression candle's EMA expression; the breakout candle, filters, Swedish
+  inputs, +13% target, and 30-session horizon were identical.
+- Independent resolved outcomes were: completely below EMA-20(low), 0/1;
+  upper-wick intersection, 2/2; body intersection, 1/4; existing body within
+  the EMA-20 low/high channel, 5/10. Pairwise `(ticker, entry_date)` overlap was
+  zero, confirming that the conditions identify distinct setups rather than
+  nested versions of the same entries.
+- Normal traversal resolved no below-line or upper-wick cases because those
+  matches lacked complete Research feature history. Body intersection was 0/2;
+  the control was 3/5. The upper-wick result is therefore an interesting
+  two-event lead, not a supported winner.
+- Recorded the actual data limitation: all 753 Swedish tickers had local data,
+  but histories started between 2024-05-03 and 2026-08-17, substantially short
+  of the five-year ceiling. No production DSLX change was made. The frozen
+  control hash remains
+  `f94c36bdefa22fb6900ec7e020fc3dce8f264eda27534c27bd30ba6b2c006745` and the
+  canonical report is
+  `data/research/issue021_compression_states_v2/report.md`.
+- Added reproducible variant generation, four-way comparison, overlap exports,
+  geometry/boundary checks, and empty-result-safe reporting. The relevant gate
+  passed 107 tests plus Black, Ruff, Mypy, structural normalization, strategy
+  hash verification, and `git diff --check`.
+- Next resume point: retain the body-within-channel control. If substantially
+  deeper Swedish history becomes available, rerun the frozen four-way study to
+  determine whether the upper-wick hypothesis survives beyond two events.
+
 ## 2026-09-16 23:05:01 +02:00
 
 - -Summary

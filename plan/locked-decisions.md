@@ -29,6 +29,11 @@
 - Strategy changes over the same universe must reuse SQLite; automatic Yahoo work is limited to genuinely absent symbols and remains independently cancellable.
 
 - Keep DSLX candle predicates visual and declarative: named consecutive candles plus body/wick indicator relationships are the primary strategy-authoring model.
+- Interpret descriptions of one candle moving upward through an EMA channel as
+  alternative single-candle geometry hypotheses unless a chronological
+  `entrystruct` sequence is explicitly requested. Compare `candle_under`,
+  `upper_wick_intersects`, `body_intersects`, and band containment independently
+  rather than silently combining them into a multi-candle journey.
 
 - -NextResumePoint
 

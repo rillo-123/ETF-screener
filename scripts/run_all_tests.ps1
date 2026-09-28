@@ -10,7 +10,7 @@ Usage:
     .\run_all_tests.ps1 -TimeoutSec 120    # Per-test timeout in seconds
     .\run_all_tests.ps1 -SkipPlaywright    # Skip browser regression tests
     .\run_all_tests.ps1 -Optimization      # Fast DSLX screening optimization gate
-    .\run_all_tests.ps1 -Full              # Run all checks (pytest, ruff, mypy, coverage, vulture)
+    .\run_all_tests.ps1 -Full              # Run all checks, including Pester
       .\run_all_tests.ps1 -All               # Alias for -Full
       .\run_all_tests.ps1 -QualityGate       # Alias for -Full
   .\run_all_tests.ps1 -Ruff              # Run pytest + ruff linter
@@ -19,6 +19,7 @@ Usage:
   .\run_all_tests.ps1 -Vulture           # Run pytest + vulture dead code detection
   .\run_all_tests.ps1 -Black             # Run black code formatter (check mode)
   .\run_all_tests.ps1 -Bandit            # Run bandit security scanner
+  .\run_all_tests.ps1 -Pester            # Run pytest + PowerShell Pester tests
 
 Default runs include the Playwright browser regression tests in tests/test_dashboard_playwright.py.
 If Chromium is missing, install it once with: python -m playwright install chromium
@@ -40,6 +41,7 @@ param(
     [switch]$Vulture,
     [switch]$Black,
     [switch]$Bandit,
+    [switch]$Pester,
     [switch]$SkipPlaywright,
     [switch]$Help
 )
@@ -64,6 +66,9 @@ Usage:
   .\scripts\run_all_tests.ps1 -Vulture
   .\scripts\run_all_tests.ps1 -Black
   .\scripts\run_all_tests.ps1 -Bandit
+  .\scripts\run_all_tests.ps1 -Pester
+
+The -Pester option adds the PowerShell Pester tests to the pytest run.
 
 Default runs include tests/test_dashboard_playwright.py as a separate
 Playwright browser regression section. If Chromium is missing, install it once:
@@ -132,6 +137,7 @@ if ($Full -or $Coverage) { $progressTotal++ }
 if ($Full -or $Vulture) { $progressTotal++ }
 if ($Full -or $Black -or $Optimization) { $progressTotal++ }
 if ($Full -or $Bandit) { $progressTotal++ }
+if ($Full -or $Pester) { $progressTotal++ }
 
 function Start-Section {
     param(
@@ -338,6 +344,35 @@ try {
         } else {
             $failedTests += "bandit"
             Write-Host "[WARN] Bandit found potential security issues" -ForegroundColor $Yellow
+        }
+    }
+
+    # ===================== PESTER (optional) =====================
+    if ($Full -or $Pester) {
+        Start-Section -Name "Running PowerShell Tests (Pester)" -Label "Running PowerShell Tests (Pester 5)..."
+
+        $pesterRunner = Join-Path $repoRoot 'scripts\run_pester.ps1'
+        $pesterHost = (Get-Process -Id $PID).Path
+        $currentPester = Get-Module Pester -ListAvailable |
+            Where-Object { $_.Version -ge [version]'5.0.0' } |
+            Select-Object -First 1
+        if ($null -eq $currentPester) {
+            $pwsh = Get-Command pwsh -ErrorAction SilentlyContinue
+            if ($null -ne $pwsh) {
+                $pesterHost = $pwsh.Source
+            }
+        }
+        if (-not (Test-Path -LiteralPath $pesterRunner)) {
+            $failedTests += "pester"
+            Write-Host "[FAIL] Pester runner not found at $pesterRunner" -ForegroundColor $Red
+        } else {
+            & $pesterHost -NoProfile -File $pesterRunner
+            if ($LASTEXITCODE -ne 0) {
+                $failedTests += "pester"
+                Write-Host "[FAIL] PowerShell Pester tests failed" -ForegroundColor $Red
+            } else {
+                Write-Host "[OK] PowerShell Pester tests passed" -ForegroundColor $Green
+            }
         }
     }
 

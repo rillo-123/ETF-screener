@@ -30,6 +30,7 @@ Homepage = "https://github.com/carlr/ETF-screener"
 
 [project.scripts]
 etfs = "ETF_screener.main:main"
+etfs-continuous = "ETF_screener.continuous_runner:main"
 
 [tool.setuptools]
 packages = ["ETF_screener"]

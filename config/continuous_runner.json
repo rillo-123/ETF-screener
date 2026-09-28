@@ -1,0 +1,37 @@
+{
+  "schema_version": "continuous_runner_v1",
+  "enabled": true,
+  "mode": "continuous",
+  "cycle_interval_seconds": 3600,
+  "retry": {
+    "initial_seconds": 60,
+    "max_seconds": 900
+  },
+  "universes": [
+    "nasdaq"
+  ],
+  "refresh": {
+    "depth": 180,
+    "stale_after_days": 0,
+    "force": false,
+    "max_workers": 2,
+    "rebuild_shortlist": false
+  },
+  "dslx_jobs": [
+    {
+      "name": "nasdaq_compression_breakout",
+      "file": "ha_compression_breakout.dslx",
+      "scan_scope": "nasdaq"
+    }
+  ],
+  "outputs": {
+    "matches_csv": "data/continuous/latest_matches.csv",
+    "status_json": "data/continuous/status.json",
+    "results_dir": "data/continuous/history",
+    "history_limit": 20,
+    "lock_file": "data/continuous/runner.lock",
+    "log_file": "logs/continuous-runner.log",
+    "log_max_bytes": 5000000,
+    "log_backup_count": 3
+  }
+}

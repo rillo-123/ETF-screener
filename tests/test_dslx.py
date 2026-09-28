@@ -660,14 +660,46 @@ def test_dslx_program_retains_composable_match_lists_and_named_universes():
     program = parse_program(source)
     assert program.strategies[0].timeframe == "1d"
     assert program.merges == (("combined", "matches", "matches"),)
-    results = DSLXProgramInterpreter(
+    interpreter = DSLXProgramInterpreter(
         source.replace("combined.show()", "matches.show()")
-    ).run(
+    )
+    results = interpreter.run(
         selected={},
         universes={"universe.xetra": {"LIQ.DE": liquid, "THIN.DE": thin}},
     )
     assert len(results["matches"]) == 10
     assert {match.ticker for match in results["matches"]} == {"LIQ.DE"}
+    assert interpreter.last_run_stats == {
+        "supplied_symbols": 2,
+        "liquidity_rejected_symbols": 1,
+        "evaluated_symbols": 1,
+    }
+
+
+def test_dslx_turnover_is_agnostic_to_quote_currency_metadata():
+    source = """
+      universe liquid {
+        from universe.selected
+        require liquidity { avg_turnover(20) >= 1_000 }
+      }
+      strategy positive {
+        source universe.liquid
+        candle positive_candle { when => close > 0 }
+        entrystruct { positive_candle }
+        exitstruct { pass }
+      }
+      let matches = positive.run()
+      matches.show()
+    """
+    usd = _candles()
+    usd.attrs["quote_currency"] = "USD"
+    sek = _candles()
+    sek.attrs["quote_currency"] = "SEK"
+
+    usd_result = DSLXProgramInterpreter(source).run(selected={"SAME": usd})
+    sek_result = DSLXProgramInterpreter(source).run(selected={"SAME": sek})
+
+    assert len(usd_result["matches"]) == len(sek_result["matches"]) == 1
 
 
 def test_dslx_rejects_invalid_liquidity_and_unsafe_expression_names():

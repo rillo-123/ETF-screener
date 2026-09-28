@@ -178,6 +178,7 @@ class Strategy:
     timeframe: str = "1d"
     candle_style: str = "regular"
     scan: str = "latest"
+    level_definitions: tuple["LevelDefinition", ...] = ()
     candle_definitions: tuple["CandleDefinition", ...] = ()
     entry_struct: tuple[str, ...] | None = None
     exit_struct: tuple[str, ...] | None = None
@@ -189,6 +190,29 @@ class CandleDefinition:
 
     name: str
     condition: object
+    observations: tuple["ObservationDefinition", ...] = ()
+
+
+@dataclass(frozen=True)
+class ObservationDefinition:
+    """One explicitly named causal value exported for a matched candle."""
+
+    name: str
+    expression: object
+
+
+@dataclass(frozen=True)
+class LevelDefinition:
+    """Configuration for one causal support/resistance level calculation."""
+
+    name: str
+    lookback: int
+    pivot_span: int
+    min_touches: int
+    min_separation: int
+    zone_width_atr: float
+    invalidate_closes: int
+    invalidation_atr: float
 
 
 @dataclass(frozen=True)
@@ -409,6 +433,7 @@ class _Parser:
         timeframe = "1d"
         candle_style = "regular"
         scan = "latest"
+        level_definitions: list[LevelDefinition] = []
         candle_definitions: list[CandleDefinition] = []
         entry_struct: tuple[str, ...] | None = None
         exit_struct: tuple[str, ...] | None = None
@@ -454,6 +479,8 @@ class _Parser:
                     )
             elif keyword == "candle":
                 candle_definitions.append(self.parse_candle_definition())
+            elif keyword == "level":
+                level_definitions.append(self.parse_level_definition())
             elif keyword in {"entrystruct", "exitstruct"}:
                 members, struct_price_expression = self.parse_pattern_struct(
                     allow_price=keyword == "entrystruct"
@@ -496,6 +523,7 @@ class _Parser:
             timeframe=timeframe,
             candle_style=candle_style,
             scan=scan,
+            level_definitions=tuple(level_definitions),
             candle_definitions=tuple(candle_definitions),
             entry_struct=entry_struct,
             exit_struct=exit_struct,
@@ -504,7 +532,7 @@ class _Parser:
         return strategy
 
     def parse_candle_definition(self) -> CandleDefinition:
-        """Parse ``candle name { when => <implicit-candle expression> }``."""
+        """Parse a named candle predicate and optional exported observations."""
         name = self.expect_identifier()
         if name.lower() == _ANY_STRUCT_MEMBER:
             raise DSLXSyntaxError("'any' is reserved for unconstrained struct candles")
@@ -514,8 +542,84 @@ class _Parser:
         self.expect("=>")
         condition = _optimize_conjunctions(self.parse_expression())
         self.accept(";")
-        self.expect("}")
-        return CandleDefinition(name, condition)
+        observations: list[ObservationDefinition] = []
+        if not self.accept("}"):
+            if self.expect_identifier().lower() != "observe":
+                raise DSLXSyntaxError(
+                    f"Candle '{name}' accepts only an observe block after when"
+                )
+            self.expect("{")
+            while not self.accept("}"):
+                observation_name = self.expect_identifier()
+                self.expect(":")
+                observations.append(
+                    ObservationDefinition(observation_name, self.parse_expression())
+                )
+                self.accept(",")
+                self.accept(";")
+            self.expect("}")
+        observation_names = [item.name for item in observations]
+        if len(observation_names) != len(set(observation_names)):
+            raise DSLXSyntaxError(f"Candle '{name}' observation names must be unique")
+        return CandleDefinition(name, condition, tuple(observations))
+
+    def parse_level_definition(self) -> LevelDefinition:
+        """Parse one named, causal resistance-level configuration."""
+        name = self.expect_identifier()
+        self.expect("{")
+        integer_fields = {
+            "lookback",
+            "pivot_span",
+            "min_touches",
+            "min_separation",
+            "invalidate_closes",
+        }
+        float_fields = {"zone_width_atr", "invalidation_atr"}
+        values: dict[str, int | float] = {}
+        while not self.accept("}"):
+            key = self.expect_identifier().lower()
+            if key not in integer_fields | float_fields:
+                raise DSLXSyntaxError(f"Unknown level setting '{key}'")
+            if key in values:
+                raise DSLXSyntaxError(f"Level setting '{key}' is duplicated")
+            if self.current.kind != "number":
+                raise DSLXSyntaxError(f"Level setting '{key}' must be numeric")
+            raw = self.current.value.replace("_", "")
+            self.index += 1
+            if key in integer_fields:
+                if "." in raw:
+                    raise DSLXSyntaxError(f"Level setting '{key}' must be an integer")
+                values[key] = int(raw)
+            else:
+                values[key] = float(raw)
+            self.accept(",")
+            self.accept(";")
+        required = integer_fields | float_fields
+        missing = required.difference(values)
+        if missing:
+            raise DSLXSyntaxError(
+                f"Level '{name}' is missing settings: {', '.join(sorted(missing))}"
+            )
+        if any(float(values[key]) <= 0 for key in required):
+            raise DSLXSyntaxError("Level settings must be positive")
+        if int(values["min_touches"]) < 2:
+            raise DSLXSyntaxError("A resistance level requires at least two touches")
+        lookback = int(values["lookback"])
+        pivot_span = int(values["pivot_span"])
+        if lookback < pivot_span * 2 + 1:
+            raise DSLXSyntaxError(
+                "Level lookback must cover both sides of a confirmed pivot"
+            )
+        return LevelDefinition(
+            name=name,
+            lookback=lookback,
+            pivot_span=pivot_span,
+            min_touches=int(values["min_touches"]),
+            min_separation=int(values["min_separation"]),
+            zone_width_atr=float(values["zone_width_atr"]),
+            invalidate_closes=int(values["invalidate_closes"]),
+            invalidation_atr=float(values["invalidation_atr"]),
+        )
 
     def parse_pattern_struct(
         self, *, allow_price: bool
@@ -555,8 +659,13 @@ class _Parser:
     def validate_pattern_structs(strategy: Strategy) -> None:
         """Resolve candle references before a strategy is allowed to run."""
         definitions = {item.name: item for item in strategy.candle_definitions}
+        levels = {item.name: item for item in strategy.level_definitions}
         if len(definitions) != len(strategy.candle_definitions):
             raise DSLXSyntaxError("Candle names must be unique within a strategy")
+        if len(levels) != len(strategy.level_definitions):
+            raise DSLXSyntaxError("Level names must be unique within a strategy")
+        if set(definitions).intersection(levels):
+            raise DSLXSyntaxError("Candle and level names must be distinct")
         for label, members in (
             ("entrystruct", strategy.entry_struct or ()),
             ("exitstruct", strategy.exit_struct or ()),
@@ -576,7 +685,13 @@ class _Parser:
                     raise DSLXSyntaxError(
                         f"{label} references unknown candle '{member}'"
                     )
-                for reference in _expression_names(definition.condition):
+                expressions = [
+                    definition.condition,
+                    *(item.expression for item in definition.observations),
+                ]
+                for reference in set().union(
+                    *(_expression_names(expression) for expression in expressions)
+                ):
                     if reference == "position":
                         if label != "exitstruct":
                             raise DSLXSyntaxError(
@@ -584,6 +699,8 @@ class _Parser:
                             )
                         continue
                     if reference in _IMPLICIT_CANDLE_NAMES or reference == member:
+                        continue
+                    if reference in levels:
                         continue
                     if reference not in definitions:
                         raise DSLXSyntaxError(
@@ -1176,6 +1293,8 @@ class CandleSeries:
         self._stoch_rsi_series_cache: dict[
             tuple[int, int, int, int], tuple[pd.Series, pd.Series]
         ] = {}
+        self._resistance_cache: dict[tuple[int, LevelDefinition], ResistanceLevel] = {}
+        self._pivot_cache: dict[int, tuple[tuple[int, float], ...]] = {}
 
     def _apply_heikin_ashi(self) -> None:
         """Replace OHLC with the Heikin-Ashi candle series, preserving volume."""
@@ -1336,6 +1455,113 @@ class CandleSeries:
                 IndicatorValue(float(value), slope, history=line, index=index)
             )
         return StochRSIValue(k=values[0], d=values[1])
+
+    def resistance(self, index: int, definition: LevelDefinition) -> "ResistanceLevel":
+        """Return the nearest causal, confirmed resistance above one candle."""
+        key = (index, definition)
+        cached = self._resistance_cache.get(key)
+        if cached is not None:
+            return cached
+        available = min(index + 1, definition.lookback)
+        minimum_history = min(definition.lookback, 252)
+        history_complete = available >= minimum_history
+        atr = float(self.indicator("atr", index, 14))
+        tolerance = atr * definition.zone_width_atr
+        start = max(0, index - definition.lookback + 1)
+        last_confirmable = index - definition.pivot_span
+        highs = self._field_arrays["high"]
+        lows = self._field_arrays["low"]
+        closes = self._field_arrays["close"]
+        all_pivots = self._pivot_cache.get(definition.pivot_span)
+        if all_pivots is None:
+            detected: list[tuple[int, float]] = []
+            span = definition.pivot_span
+            for pivot_index in range(span, len(self.frame) - span):
+                high = highs[pivot_index]
+                low = lows[pivot_index]
+                if np.isfinite(high) and high > max(
+                    float(np.max(highs[pivot_index - span : pivot_index])),
+                    float(np.max(highs[pivot_index + 1 : pivot_index + span + 1])),
+                ):
+                    detected.append((pivot_index, float(high)))
+                if np.isfinite(low) and low < min(
+                    float(np.min(lows[pivot_index - span : pivot_index])),
+                    float(np.min(lows[pivot_index + 1 : pivot_index + span + 1])),
+                ):
+                    detected.append((pivot_index, float(low)))
+            all_pivots = tuple(sorted(detected))
+            self._pivot_cache[definition.pivot_span] = all_pivots
+        pivots = [
+            pivot
+            for pivot in all_pivots
+            if start + definition.pivot_span <= pivot[0] <= last_confirmable
+        ]
+
+        clusters: list[dict[str, object]] = []
+        for pivot in pivots:
+            candidates: list[tuple[float, dict[str, object]]] = []
+            for candidate in clusters:
+                center = cast(float, candidate["price_sum"]) / cast(
+                    int, candidate["count"]
+                )
+                distance = abs(pivot[1] - center)
+                if distance <= tolerance:
+                    candidates.append((distance, candidate))
+            cluster = (
+                min(candidates, key=lambda item: item[0])[1] if candidates else None
+            )
+            if cluster is None:
+                clusters.append(
+                    {
+                        "price_sum": pivot[1],
+                        "count": 1,
+                        "interactions": [pivot],
+                    }
+                )
+                continue
+            interactions = cast(list[tuple[int, float]], cluster["interactions"])
+            if pivot[0] - interactions[-1][0] >= definition.min_separation:
+                interactions.append(pivot)
+                cluster["price_sum"] = cast(float, cluster["price_sum"]) + pivot[1]
+                cluster["count"] = cast(int, cluster["count"]) + 1
+
+        entry_price = float(closes[index])
+        active: list[tuple[float, float, list[tuple[int, float]]]] = []
+        invalidation_margin = atr * definition.invalidation_atr
+        for cluster in clusters:
+            interactions = cast(list[tuple[int, float]], cluster["interactions"])
+            if len(interactions) < definition.min_touches:
+                continue
+            center = cast(float, cluster["price_sum"]) / cast(int, cluster["count"])
+            lower = center - tolerance
+            upper = center + tolerance
+            if upper <= entry_price:
+                continue
+            consecutive = 0
+            invalidated = False
+            for close in closes[interactions[-1][0] + 1 : index + 1]:
+                consecutive = (
+                    consecutive + 1
+                    if np.isfinite(close) and close > upper + invalidation_margin
+                    else 0
+                )
+                if consecutive >= definition.invalidate_closes:
+                    invalidated = True
+                    break
+            if not invalidated:
+                active.append((lower, upper, interactions))
+        nearest = min(active, key=lambda item: item[0]) if active else None
+        result = ResistanceLevel(
+            lower=(nearest[0] if nearest is not None else None),
+            upper=(nearest[1] if nearest is not None else None),
+            touches=(len(nearest[2]) if nearest is not None else 0),
+            age_sessions=(index - nearest[2][-1][0] if nearest is not None else None),
+            entry_price=entry_price,
+            history_sessions=available,
+            history_complete=history_complete,
+        )
+        self._resistance_cache[key] = result
+        return result
 
 
 class Candle:
@@ -1600,6 +1826,50 @@ class Position:
     sessions_held: int = 0
 
 
+@dataclass(frozen=True)
+class ResistanceLevel:
+    """Nearest active resistance zone at one causal candle endpoint."""
+
+    lower: float | None
+    upper: float | None
+    touches: int
+    age_sessions: int | None
+    entry_price: float
+    history_sessions: int
+    history_complete: bool
+
+    @property
+    def exists(self) -> bool:
+        return self.lower is not None and self.upper is not None
+
+    def blocks(self, target: float) -> bool:
+        if not self.history_complete:
+            raise InsufficientHistory(
+                "Resistance needs at least one year of causal history"
+            )
+        return bool(self.exists and cast(float, self.lower) <= float(target))
+
+    def clear_to(self, target: float, buffer: float = 0.0) -> bool:
+        if buffer < 0:
+            raise DSLXEvaluationError("Resistance buffer must be non-negative")
+        if not self.history_complete:
+            raise InsufficientHistory(
+                "Resistance needs at least one year of causal history"
+            )
+        return not self.exists or cast(float, self.lower) > float(target) + buffer
+
+    def headroom_pct(self, target: float) -> float:
+        if not self.history_complete:
+            raise InsufficientHistory(
+                "Resistance needs at least one year of causal history"
+            )
+        if not self.exists:
+            return float("inf")
+        if target == 0:
+            raise DSLXEvaluationError("Resistance target cannot be zero")
+        return 100.0 * (cast(float, self.lower) / float(target) - 1.0)
+
+
 class LambdaValue:
     """Callable closure created from a DSLX lambda node."""
 
@@ -1671,6 +1941,18 @@ def _attribute(value: object, name: str) -> object:
         StochRSIValue: {"k", "d"},
         RegressionTrend: {"slope_pct", "r_squared"},
         EMABand: {"body_within", "candle_within"},
+        ResistanceLevel: {
+            "exists",
+            "lower",
+            "upper",
+            "touches",
+            "age_sessions",
+            "history_sessions",
+            "history_complete",
+            "blocks",
+            "clear_to",
+            "headroom_pct",
+        },
     }
     for value_type, names in allowed.items():
         if isinstance(value, value_type):
@@ -1762,6 +2044,23 @@ def _implicit_candle_environment(candle: Candle) -> dict[str, object]:
     return environment
 
 
+def _candle_environment(
+    strategy: Strategy,
+    candle: Candle,
+    *,
+    level_names: set[str] | None = None,
+) -> dict[str, object]:
+    environment = _implicit_candle_environment(candle)
+    environment.update(
+        {
+            definition.name: candle.series.resistance(candle.index, definition)
+            for definition in strategy.level_definitions
+            if level_names is None or definition.name in level_names
+        }
+    )
+    return environment
+
+
 def _shift_candle_environment(
     environment: dict[str, object], bars: int, expression: object
 ) -> dict[str, object]:
@@ -1809,13 +2108,26 @@ def _match_pattern(
         bindings["position"] = position
     for name, candle in pattern:
         environment = dict(bindings)
-        environment.update(_implicit_candle_environment(candle))
         if name == _ANY_STRUCT_MEMBER:
             continue
-        if not bool(_evaluate(definitions[name].condition, environment)):
+        condition = definitions[name].condition
+        environment.update(
+            _candle_environment(
+                strategy,
+                candle,
+                level_names=_expression_names(condition),
+            )
+        )
+        if not bool(_evaluate(condition, environment)):
             return False, environment, pattern
     final_environment = dict(bindings)
-    final_environment.update(_implicit_candle_environment(pattern[-1][1]))
+    final_environment.update(
+        _candle_environment(
+            strategy,
+            pattern[-1][1],
+            level_names=_expression_names(strategy.entry_price),
+        )
+    )
     return True, final_environment, pattern
 
 
@@ -2068,6 +2380,22 @@ class DSLXInterpreter:
                     suffix += 1
                 used.add(column)
                 fields.append((column, f"{member}: {label}", member, expression))
+            for observation in definitions[member].observations:
+                base = f"entry_{member}_{observation.name}"
+                column = base
+                suffix = 2
+                while column in used:
+                    column = f"{base}_{suffix}"
+                    suffix += 1
+                used.add(column)
+                fields.append(
+                    (
+                        column,
+                        f"{member}: {observation.name}",
+                        member,
+                        observation.expression,
+                    )
+                )
         if self.strategy.entry_price is not None:
             fields.append(
                 (
@@ -2114,7 +2442,7 @@ class DSLXInterpreter:
                     )
                     continue
                 environment = dict(bindings)
-                environment.update(_implicit_candle_environment(candle))
+                environment.update(_candle_environment(self.strategy, candle))
                 if expression is self.strategy.entry_price:
                     environment = final_environment
                 try:
@@ -2265,6 +2593,7 @@ class DSLXProgramInterpreter:
         self.strategies = {
             strategy.name: strategy for strategy in self.program.strategies
         }
+        self.last_run_stats: dict[str, int] = {}
         if len(self.strategies) != len(self.program.strategies):
             raise DSLXSyntaxError("Strategy names must be unique within a program")
 
@@ -2280,6 +2609,13 @@ class DSLXProgramInterpreter:
         """Run program bindings; hosts render the lists named by ``show()``."""
         available_universes = dict(universes or {})
         available_universes["universe.selected"] = selected
+        supplied_symbols = {
+            str(ticker).upper()
+            for frames in available_universes.values()
+            for ticker in frames
+        }
+        liquidity_rejected_symbols: set[str] = set()
+        evaluated_symbols: set[str] = set()
         visible_targets = set(self.program.shows)
         changed = True
         while changed:
@@ -2295,9 +2631,15 @@ class DSLXProgramInterpreter:
                 raise DSLXEvaluationError(
                     f"Universe '{definition.source}' required by '{definition.name}' is unavailable"
                 )
-            available_universes[f"universe.{definition.name}"] = _filter_universe(
+            filtered_frames = _filter_universe(
                 source_frames, definition, cancel_check=cancel_check
             )
+            available_universes[f"universe.{definition.name}"] = filtered_frames
+            if definition.liquidity:
+                liquidity_rejected_symbols.update(
+                    str(ticker).upper()
+                    for ticker in source_frames.keys() - filtered_frames.keys()
+                )
         values: dict[str, MatchList] = {}
         for target, strategy_name in self.program.runs:
             if cancel_check is not None:
@@ -2310,6 +2652,7 @@ class DSLXProgramInterpreter:
                 raise DSLXEvaluationError(
                     f"Universe '{strategy.source}' is unavailable"
                 )
+            evaluated_symbols.update(str(ticker).upper() for ticker in frames)
             runner = object.__new__(DSLXInterpreter)
             runner.strategy = strategy
             values[target] = runner.run(
@@ -2327,6 +2670,11 @@ class DSLXProgramInterpreter:
         for name in self.program.shows:
             if name not in values:
                 raise DSLXEvaluationError(f"Unknown MatchList '{name}'")
+        self.last_run_stats = {
+            "supplied_symbols": len(supplied_symbols),
+            "liquidity_rejected_symbols": len(liquidity_rejected_symbols),
+            "evaluated_symbols": len(evaluated_symbols),
+        }
         return {name: values[name] for name in self.program.shows}
 
 
