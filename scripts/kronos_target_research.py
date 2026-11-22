@@ -30,14 +30,13 @@ from ETF_screener.kronos_candidates import (  # noqa: E402
     scan_candidates,
 )
 from ETF_screener.kronos_outcomes import (  # noqa: E402
-    FRICTION,
+    path_scores,
     realized_outcome,
-    target_price,
 )
 from model import Kronos, KronosPredictor, KronosTokenizer  # noqa: E402
 
 PRICE_COLUMNS = ("Open", "High", "Low", "Close")
-CALIBRATION_METHOD_VERSION = 2
+CALIBRATION_METHOD_VERSION = 3
 
 
 def load_frame(path: Path) -> pd.DataFrame:
@@ -89,7 +88,7 @@ def raw_path_score(
     paths: int,
     seed: int,
     lookback: int,
-) -> float:
+) -> tuple[float, float]:
     candles = input_candles(snapshot, lookback)
     x_dates = snapshot.Date.tail(len(candles)).reset_index(drop=True)
     future_dates = future_dates.reset_index(drop=True)
@@ -104,14 +103,7 @@ def raw_path_score(
         sample_count=1,
         verbose=False,
     )
-    touches = 0
-    for forecast in forecasts:
-        entry = float(forecast.iloc[0].open)
-        if entry <= 0 or not np.isfinite(entry):
-            continue
-        target = target_price(entry, profit_pct, FRICTION)
-        touches += bool((forecast.high.to_numpy(dtype=float) >= target).any())
-    return touches / paths
+    return path_scores(forecasts, profit_pct)
 
 
 def load_predictor(device: str) -> KronosPredictor:
@@ -241,6 +233,9 @@ def calibration_and_comparison(rows: pd.DataFrame, top_k: int) -> dict:
         "split_date": split_date,
         "overall_hit_rate": float(complete.hit.mean()),
         "holdout_hit_rate": float(test.hit.mean()) if len(test) else None,
+        "holdout_rate_interval": (
+            date_bootstrap_interval(test, 20261123) if len(test) else None
+        ),
         "holdout_dates": int(test.signal_date.nunique()),
         "raw_brier_test": (
             float(np.mean((test.raw_score - test.hit) ** 2)) if len(test) else None
@@ -328,6 +323,13 @@ def calibration_and_comparison(rows: pd.DataFrame, top_k: int) -> dict:
     return summary
 
 
+def profit_calibration_and_comparison(rows: pd.DataFrame, top_k: int) -> dict:
+    profit_rows = rows.drop(columns=["raw_score", "hit"], errors="ignore").rename(
+        columns={"raw_profit_score": "raw_score", "profit_at_deadline": "hit"}
+    )
+    return calibration_and_comparison(profit_rows, top_k)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("score", "backtest"))
@@ -352,6 +354,7 @@ def main() -> None:
     parser.add_argument("--device", choices=("auto", "cpu", "cuda:0"), default="auto")
     parser.add_argument("--dslx", type=Path)
     parser.add_argument("--calibration-summary", type=Path)
+    parser.add_argument("--benchmark-summary", type=Path)
     parser.add_argument("--reuse-observations", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--prices", type=Path, default=ROOT / "data" / "parquet")
@@ -485,19 +488,21 @@ def main() -> None:
             else:
                 continue
             outcome = realized_outcome(frame, index, args.profit_pct, args.days)
+            target_score, profit_score = raw_path_score(
+                predictor,
+                snapshot,
+                future_dates,
+                profit_pct=args.profit_pct,
+                days=args.days,
+                paths=args.paths,
+                seed=args.seed + len(rows) * args.paths,
+                lookback=args.lookback,
+            )
             row = {
                 "ticker": ticker.upper(),
                 "signal_date": str(frame.Date.iloc[index].date()),
-                "raw_score": raw_path_score(
-                    predictor,
-                    snapshot,
-                    future_dates,
-                    profit_pct=args.profit_pct,
-                    days=args.days,
-                    paths=args.paths,
-                    seed=args.seed + len(rows) * args.paths,
-                    lookback=args.lookback,
-                ),
+                "raw_score": target_score,
+                "raw_profit_score": profit_score,
                 "dslx_match": dslx_match(interpreter, ticker.upper(), snapshot),
                 **outcome,
             }
@@ -513,16 +518,18 @@ def main() -> None:
                     row[f"candidate_{metric}"] = details[metric]
             rows.append(row)
             print(
-                f"{row['ticker']} {row['signal_date']}: {row['raw_score']:.3f}",
+                f"{row['ticker']} {row['signal_date']}: target {row['raw_score']:.3f}, profit {row['raw_profit_score']:.3f}",
                 flush=True,
             )
     result = pd.DataFrame(rows)
     if args.mode == "score" and len(result):
         result = result.sort_values(
-            ["raw_score", "ticker"], ascending=[False, True]
+            ["raw_profit_score", "raw_score", "ticker"], ascending=[False, False, True]
         ).reset_index(drop=True)
         result.insert(
-            0, "rank", result.raw_score.rank(method="min", ascending=False).astype(int)
+            0,
+            "rank",
+            result.raw_profit_score.rank(method="min", ascending=False).astype(int),
         )
         if args.calibration_summary:
             past = json.loads(args.calibration_summary.read_text(encoding="utf-8"))
@@ -547,36 +554,60 @@ def main() -> None:
                 parser.error(
                     "calibration target, model, market, and candidate rules must match"
                 )
-            if not past.get("calibration_eligible"):
-                parser.error("calibration summary has no holdout-eligible calibration")
-            if result.signal_date.min() <= past["calibration"]["training_deadline_max"]:
+            profit_past = past.get("profit", {})
+            target_ok = bool(past.get("calibration_eligible"))
+            profit_ok = bool(profit_past.get("calibration_eligible"))
+            if not (target_ok or profit_ok):
+                parser.error("calibration summary has no holdout-eligible estimate")
+            training_deadlines = [
+                item["calibration"]["training_deadline_max"]
+                for item, okay in ((past, target_ok), (profit_past, profit_ok))
+                if okay
+            ]
+            if result.signal_date.min() <= max(training_deadlines):
                 parser.error(
                     "score date must follow the calibration training deadlines"
                 )
-            result["calibrated_probability"] = [
-                calibrated_probability(score, past["calibration"])
-                for score in result.raw_score
-            ]
-            intervals = [
-                probability_interval(score, past["calibration"])
-                for score in result.raw_score
-            ]
-            result["probability_low"] = [bounds[0] for bounds in intervals]
-            result["probability_high"] = [bounds[1] for bounds in intervals]
+            if target_ok:
+                result["calibrated_probability"] = [
+                    calibrated_probability(score, past["calibration"])
+                    for score in result.raw_score
+                ]
+                intervals = [
+                    probability_interval(score, past["calibration"])
+                    for score in result.raw_score
+                ]
+                result["probability_low"] = [bounds[0] for bounds in intervals]
+                result["probability_high"] = [bounds[1] for bounds in intervals]
+            if profit_ok:
+                result["profit_probability"] = [
+                    calibrated_probability(score, profit_past["calibration"])
+                    for score in result.raw_profit_score
+                ]
+                intervals = [
+                    probability_interval(score, profit_past["calibration"])
+                    for score in result.raw_profit_score
+                ]
+                result["profit_probability_low"] = [bounds[0] for bounds in intervals]
+                result["profit_probability_high"] = [bounds[1] for bounds in intervals]
+            ranking = "profit_probability" if profit_ok else "calibrated_probability"
             result = result.sort_values(
-                ["calibrated_probability", "raw_score", "ticker"],
-                ascending=[False, False, True],
+                [ranking, "raw_profit_score", "ticker"], ascending=[False, False, True]
             ).reset_index(drop=True)
-            result["rank"] = result.calibrated_probability.rank(
-                method="min", ascending=False
-            ).astype(int)
+            result["rank"] = (
+                result[ranking].rank(method="min", ascending=False).astype(int)
+            )
     args.output.mkdir(parents=True)
     result.to_csv(args.output / "observations.csv", index=False)
-    summary = (
-        calibration_and_comparison(result, args.top_k)
-        if args.mode == "backtest"
-        else {"scored": len(result)}
-    )
+    if args.mode == "backtest":
+        summary = calibration_and_comparison(result, args.top_k)
+        summary["profit"] = (
+            profit_calibration_and_comparison(result, args.top_k)
+            if "raw_profit_score" in result
+            else {"complete": 0, "note": "Saved paths lack deadline profit scores"}
+        )
+    else:
+        summary = {"scored": len(result)}
     summary["parameters"] = {
         key: str(value) if isinstance(value, Path) else value
         for key, value in vars(args).items()
@@ -585,19 +616,33 @@ def main() -> None:
         summary["candidate_selection"] = selection
     if args.calibration_summary:
         summary["calibration_source"] = str(args.calibration_summary)
-        summary["calibration_validation"] = {
-            key: past.get(key)
-            for key in (
-                "train",
-                "test",
-                "holdout_dates",
-                "calibrated_brier_test",
-                "baseline_brier_test",
-                "holdout_hit_rate",
-            )
+        metrics = (
+            "train",
+            "test",
+            "holdout_dates",
+            "calibrated_brier_test",
+            "baseline_brier_test",
+            "holdout_hit_rate",
+        )
+        if target_ok:
+            summary["calibration_validation"] = {key: past.get(key) for key in metrics}
+        if profit_ok:
+            summary["profit_validation"] = {
+                key: profit_past.get(key) for key in metrics
+            }
+    if args.benchmark_summary:
+        benchmark = json.loads(args.benchmark_summary.read_text(encoding="utf-8"))
+        profit_benchmark = benchmark.get("profit", {})
+        summary["historical_benchmark"] = {
+            "source": str(args.benchmark_summary),
+            "profit_holdout_rate": profit_benchmark.get("holdout_hit_rate"),
+            "profit_holdout_range": profit_benchmark.get("holdout_rate_interval"),
+            "target_holdout_rate": benchmark.get("holdout_hit_rate"),
+            "holdout_trades": profit_benchmark.get("test"),
+            "holdout_dates": profit_benchmark.get("holdout_dates"),
         }
     summary["raw_score_note"] = (
-        "Fraction of sampled Kronos paths touching the net target; not a calibrated probability."
+        "Fractions of sampled paths touching the net target or finishing net positive; not calibrated probabilities."
     )
     summary["method_version"] = CALIBRATION_METHOD_VERSION
     (args.output / "summary.json").write_text(

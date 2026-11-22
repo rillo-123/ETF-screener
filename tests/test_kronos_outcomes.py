@@ -2,7 +2,12 @@
 
 import pandas as pd
 
-from ETF_screener.kronos_outcomes import realized_outcome, target_price
+from ETF_screener.kronos_outcomes import (
+    net_return_pct,
+    path_scores,
+    realized_outcome,
+    target_price,
+)
 
 
 def test_next_open_target_includes_round_trip_friction():
@@ -21,7 +26,32 @@ def test_next_open_target_includes_round_trip_friction():
     assert result["complete"] and result["hit"] == 1
     assert result["first_hit_day"] == 2
     assert result["entry_date"] == "2026-01-06"
+    assert result["profit_at_deadline"] == 1
     assert realized_outcome(frame, 0, 15, 1)["hit"] == 0
+    assert net_return_pct(100, 100) < 0
+
+
+def test_deadline_profit_is_distinct_from_earlier_target_touch():
+    frame = pd.DataFrame(
+        {
+            "Date": pd.bdate_range("2026-01-05", periods=3),
+            "Open": [100, 100, 99],
+            "High": [101, 120, 101],
+            "Close": [100, 110, 95],
+        }
+    )
+    result = realized_outcome(frame, 0, 15, 2)
+    assert result["hit"] == 1
+    assert result["profit_at_deadline"] == 0
+    assert result["net_return_at_deadline_pct"] < 0
+
+
+def test_path_profit_and_target_scores_are_separate():
+    paths = [
+        pd.DataFrame({"open": [100, 99], "high": [120, 100], "close": [110, 95]}),
+        pd.DataFrame({"open": [100, 101], "high": [102, 110], "close": [101, 105]}),
+    ]
+    assert path_scores(paths, 15) == (0.5, 0.5)
 
 
 def test_scale_break_in_future_window_is_not_counted_as_success():

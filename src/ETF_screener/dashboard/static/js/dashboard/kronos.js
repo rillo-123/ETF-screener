@@ -88,6 +88,15 @@ function kronosTrendGauge(rawReturn) {
   return gauge;
 }
 
+function kronosProbabilityLabel(probability, low, high) {
+  if (probability === undefined || probability === "") return "—";
+  return `${(100 * Number(probability)).toFixed(0)}% (${(100 * Number(low)).toFixed(0)}–${(100 * Number(high)).toFixed(0)}%)`;
+}
+
+function kronosRawPathLabel(score) {
+  return score === undefined || score === "" ? "—" : `${(100 * Number(score)).toFixed(1)}% of paths`;
+}
+
 async function showKronosValidationForControls() {
   const state = await kronosJson("/api/kronos/status");
   if (state.active) return;
@@ -97,13 +106,20 @@ async function showKronosValidationForControls() {
   });
   if (!study.available) {
     setKronosStatus("No historical validation yet for these exact settings.");
-  } else if (study.calibrated_brier_test === null || study.calibrated_brier_test === undefined) {
-    setKronosStatus(`Validation lacked enough completed outcomes (${study.test || 0} in the later period).`);
   } else {
-    const gate = Number(study.baseline_brier_test) * 0.95;
-    setKronosStatus(study.eligible ?
-      `Validation passed: Brier ${Number(study.calibrated_brier_test).toFixed(3)} vs baseline ${Number(study.baseline_brier_test).toFixed(3)} on ${study.test} later outcomes.` :
-      `No validated stock-specific probability: Brier ${Number(study.calibrated_brier_test).toFixed(3)} vs baseline ${Number(study.baseline_brier_test).toFixed(3)}; required at most ${gate.toFixed(3)}.`);
+    const verdict = (name, result) => {
+      if (result.calibrated_brier_test === null || result.calibrated_brier_test === undefined) {
+        return `${name}: too few completed outcomes`;
+      }
+      const gate = Number(result.baseline_brier_test) * 0.95;
+      return result.eligible ? `${name}: validated (${Number(result.calibrated_brier_test).toFixed(3)} Brier)` :
+        `${name}: not validated (${Number(result.calibrated_brier_test).toFixed(3)} Brier; needed ≤${gate.toFixed(3)})`;
+    };
+    const profit = study.profit || {};
+    const interval = profit.holdout_rate_interval;
+    const cohort = profit.holdout_hit_rate === null || profit.holdout_hit_rate === undefined ? "" :
+      ` Historical cohort: ${(100 * Number(profit.holdout_hit_rate)).toFixed(0)}% net profit at the deadline over ${profit.test} later trades${interval ? ` (95% date range ${(100 * interval[0]).toFixed(0)}–${(100 * interval[1]).toFixed(0)}%)` : ""}.`;
+    setKronosStatus(`${verdict("Deadline profit", profit)} · ${verdict("Target touch", study)}.${cohort}`);
   }
 }
 
@@ -113,16 +129,17 @@ async function showKronosRun(runId) {
   const body = document.getElementById("kronos-results-body");
   body.replaceChildren();
   const threshold = Number(document.getElementById("kronos-min-probability").value) / 100;
-  const hasProbability = result.rows.some((row) => row.calibrated_probability !== undefined && row.calibrated_probability !== "");
-  const visibleRows = hasProbability ? result.rows.filter((row) => Number(row.calibrated_probability) >= threshold) : result.rows;
+  const hasProfitProbability = result.rows.some((row) => row.profit_probability !== undefined && row.profit_probability !== "");
+  const visibleRows = hasProfitProbability ? result.rows.filter((row) => Number(row.profit_probability) >= threshold) : result.rows;
   visibleRows.forEach((row) => {
     const tr = document.createElement("tr");
     tr.className = "hover:bg-cyan-50/50";
     const cells = [
       row.rank || "", row.ticker || "", row.signal_date || "",
-      row.calibrated_probability !== undefined && row.calibrated_probability !== "" ?
-        `${(100 * Number(row.calibrated_probability)).toFixed(0)}% (${(100 * Number(row.probability_low)).toFixed(0)}–${(100 * Number(row.probability_high)).toFixed(0)}%)` : "—",
-      Number.isFinite(Number(row.raw_score)) ? `${(Number(row.raw_score) * 100).toFixed(1)}% of paths` : "—",
+      kronosProbabilityLabel(row.profit_probability, row.profit_probability_low, row.profit_probability_high),
+      kronosProbabilityLabel(row.calibrated_probability, row.probability_low, row.probability_high),
+      kronosRawPathLabel(row.raw_profit_score),
+      kronosRawPathLabel(row.raw_score),
       null,
       row.candidate_return_50d_pct !== undefined && row.candidate_return_50d_pct !== "" ? `${Number(row.candidate_return_50d_pct) >= 0 ? "+" : ""}${Number(row.candidate_return_50d_pct).toFixed(1)}%` : "—",
       row.candidate_volume_ratio !== undefined && row.candidate_volume_ratio !== "" ? `${Number(row.candidate_volume_ratio).toFixed(2)}×` : "—",
@@ -133,19 +150,19 @@ async function showKronosRun(runId) {
     ];
     cells.forEach((value, index) => {
       const td = document.createElement("td");
-      td.className = `px-3 py-3 ${index >= 3 && index <= 10 ? "text-right font-mono" : ""}`;
-      if (index === 5) td.appendChild(kronosTrendGauge(row.candidate_return_20d_pct));
+      td.className = `px-3 py-3 ${index >= 3 && index <= 12 ? "text-right font-mono" : ""}`;
+      if (index === 7) td.appendChild(kronosTrendGauge(row.candidate_return_20d_pct));
       else td.textContent = value;
       tr.appendChild(td);
     });
     body.appendChild(tr);
   });
-  if (hasProbability && !visibleRows.length) {
+  if (hasProfitProbability && !visibleRows.length) {
     const tr = document.createElement("tr");
     const td = document.createElement("td");
-    td.colSpan = 12;
+    td.colSpan = 14;
     td.className = "px-3 py-5 text-slate-600";
-    td.textContent = `No stocks reached the ${Math.round(threshold * 100)}% estimated likelihood threshold in this scan.`;
+    td.textContent = `No stocks reached the ${Math.round(threshold * 100)}% deadline profit threshold in this scan.`;
     tr.appendChild(td);
     body.appendChild(tr);
   }
@@ -155,11 +172,18 @@ async function showKronosRun(runId) {
   const ageDays = latest ? Math.floor((Date.now() - latest.getTime()) / 86400000) : 0;
   const staleNote = ageDays > 7 ? ` Market history is ${ageDays} days old; refresh prices before using this watchlist.` : "";
   const excludedNote = selection.skipped_discontinuous_histories ? ` ${selection.skipped_discontinuous_histories} histories excluded for price-scale breaks.` : "";
-  const validation = result.summary.calibration_validation;
-  const probabilityNote = validation ? ` ${visibleRows.length} of ${result.rows.length} stocks meet the ${Math.round(threshold * 100)}% estimated likelihood threshold. Historical calibration passed on ${validation.test} later observations across ${validation.holdout_dates} dates; 95% ranges resample historical signal dates.` :
-    " No validated probability for these settings. Validation may be absent or may not have passed; raw path counts are research only.";
+  const targetValidation = result.summary.calibration_validation;
+  const profitValidation = result.summary.profit_validation;
+  const benchmark = result.summary.historical_benchmark || {};
+  const cohortRange = benchmark.profit_holdout_range;
+  const cohortNote = benchmark.profit_holdout_rate === null || benchmark.profit_holdout_rate === undefined ? "" :
+    ` In the historical screened cohort, ${(100 * Number(benchmark.profit_holdout_rate)).toFixed(0)}% finished net positive at the deadline across ${benchmark.holdout_trades} later trades${cohortRange ? ` (95% date range ${(100 * cohortRange[0]).toFixed(0)}–${(100 * cohortRange[1]).toFixed(0)}%)` : ""}; this is a group frequency, not a stock-specific forecast.`;
+  const profitNote = profitValidation ? ` ${visibleRows.length} of ${result.rows.length} stocks meet the ${Math.round(threshold * 100)}% validated deadline profit threshold; tested on ${profitValidation.test} later outcomes.` :
+    ` No validated deadline profit probability for these settings; raw profit paths are research only.${cohortNote}`;
+  const targetNote = targetValidation ? ` Target-touch estimate passed on ${targetValidation.test} later outcomes.` :
+    " No validated target-touch probability; raw target paths are research only.";
   document.getElementById("kronos-results-meta").textContent =
-    `${result.rows.length} scored from ${selection.eligible_count || "the selected"} eligible ${selection.market || "local"} histories · latest market date ${selection.newest_market_date || "see rows"} · net +${params.profit_pct}% within ${params.days} sessions · ${params.paths} paths each.${probabilityNote}${excludedNote}${staleNote}`;
+    `${result.rows.length} scored from ${selection.eligible_count || "the selected"} eligible ${selection.market || "local"} histories · latest market date ${selection.newest_market_date || "see rows"} · profit at session ${params.days} close or net +${params.profit_pct}% touch by then · ${params.paths} paths each.${profitNote}${targetNote} 95% ranges resample historical signal dates.${excludedNote}${staleNote}`;
   const download = document.getElementById("kronos-download");
   download.href = result.download_url;
   download.classList.remove("hidden");
@@ -184,9 +208,8 @@ async function pollKronosStatus() {
       if ((kronosActiveRunId || (status.mode === "calibrate" && status.run_id)) && status.exit_code === 0) {
         if (status.mode === "calibrate") {
           const summary = await kronosJson(`/api/kronos/calibrations/${encodeURIComponent(status.run_id)}`);
-          const verdict = summary.calibration_eligible ?
-            `Validation passed on ${summary.test} later outcomes. Run Find next-open candidates to see estimated probabilities.` :
-            `Validation did not establish reliable probabilities for these settings (${summary.test || 0} later outcomes).`;
+          const profit = summary.profit || {};
+          const verdict = `Deadline profit ${profit.calibration_eligible ? "validated" : "not validated"} (${profit.test || 0} later outcomes); target touch ${summary.calibration_eligible ? "validated" : "not validated"} (${summary.test || 0} later outcomes). ${profit.calibration_eligible || summary.calibration_eligible ? "Run Find next-open candidates to see estimates." : "Raw paths remain research scores."}`;
           setKronosStatus(verdict);
         } else {
           setKronosStatus("Loading results…");

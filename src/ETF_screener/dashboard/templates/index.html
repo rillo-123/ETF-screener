@@ -1264,7 +1264,7 @@ matches.show()</textarea>
       <div>
         <div class="text-xs font-bold uppercase tracking-[0.2em] text-cyan-700">Local model lab</div>
         <h2 class="mt-1 text-2xl font-bold text-slate-900">Kronos Research</h2>
-        <p class="mt-1 max-w-3xl text-sm text-slate-600">Set the net profit target and trading-session deadline for a purchase at the next open. Validate these settings on historical dates before treating a result as a probability. The tab shows an estimate only when it improves on a constant-rate baseline on later holdout dates; otherwise it shows research scores without a probability. Historical selection uses today's ticker catalogue, which can omit delisted stocks. Historical highs represent target touches, not guaranteed limit-order fills. Future market holidays are currently approximated as weekdays.</p>
+        <p class="mt-1 max-w-3xl text-sm text-slate-600">Buy at the next open. Probability of profit means selling at the close of session n for a positive net return after trading friction. The separate target estimate means touching p% net profit at any time through session n. Each estimate appears only if its historical validation improves on a constant-rate baseline on later dates. Historical selection uses today's ticker catalogue, which can omit delisted stocks. Historical highs represent target touches, not guaranteed limit-order fills. Future market holidays are currently approximated as weekdays.</p>
       </div>
       <section class="rounded-2xl border border-cyan-100 bg-white p-5 shadow-sm">
         <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8">
@@ -1301,8 +1301,8 @@ matches.show()</textarea>
           <label class="text-xs font-bold text-slate-700">Model paths
             <input id="kronos-paths" type="number" min="1" max="32" step="1" value="8" class="mt-1 w-full rounded-lg border border-slate-300 p-2 text-sm">
           </label>
-          <label class="text-xs font-bold text-slate-700">Min estimated likelihood (%)
-            <input id="kronos-min-probability" type="number" min="0" max="100" step="5" value="50" title="Show validated estimates at or above this level; this does not affect model scoring" class="mt-1 w-full rounded-lg border border-slate-300 p-2 text-sm">
+          <label class="text-xs font-bold text-slate-700">Min probability of profit (%)
+            <input id="kronos-min-probability" type="number" min="0" max="100" step="5" value="50" title="Show validated deadline profit estimates at or above this level; this does not affect model scoring" class="mt-1 w-full rounded-lg border border-slate-300 p-2 text-sm">
           </label>
           <label class="text-xs font-bold text-slate-700">DSLX comparison
             <select id="kronos-dslx" class="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 text-sm"><option value="">None</option></select>
@@ -1310,7 +1310,7 @@ matches.show()</textarea>
         </div>
         <div class="mt-4 flex flex-wrap items-center gap-3">
           <button id="kronos-run" type="button" onclick="runKronosResearch()" class="rounded-lg bg-cyan-700 px-5 py-2.5 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">Find next-open candidates</button>
-          <button id="kronos-calibrate" type="button" onclick="calibrateKronosResearch()" class="rounded-lg border border-cyan-700 px-5 py-2.5 text-sm font-bold text-cyan-800 disabled:cursor-not-allowed disabled:opacity-50">Validate probability for these settings</button>
+          <button id="kronos-calibrate" type="button" onclick="calibrateKronosResearch()" class="rounded-lg border border-cyan-700 px-5 py-2.5 text-sm font-bold text-cyan-800 disabled:cursor-not-allowed disabled:opacity-50">Validate probabilities for these settings</button>
           <button id="kronos-cancel" type="button" onclick="cancelKronosResearch()" class="hidden rounded-lg border border-rose-300 px-4 py-2.5 text-sm font-bold text-rose-700">Stop run</button>
           <span id="kronos-status" role="status" aria-live="polite" class="text-sm text-slate-600">Ready. Model scoring can take several minutes.</span>
         </div>
@@ -1321,7 +1321,7 @@ matches.show()</textarea>
           <div class="flex items-center gap-2"><select id="kronos-runs" aria-label="Saved Kronos runs" class="rounded-lg border border-slate-300 bg-white p-2 text-sm"><option value="">No runs yet</option></select><a id="kronos-download" class="hidden rounded-lg border border-cyan-300 px-3 py-2 text-sm font-bold text-cyan-800" href="#">Download CSV</a></div>
         </div>
         <div id="kronos-results-meta" class="px-5 pt-4 text-xs text-slate-600">Run a score to see a ranked research watchlist.</div>
-        <div class="overflow-x-auto p-5"><table class="min-w-full text-sm"><thead class="bg-cyan-50 text-xs uppercase text-cyan-900"><tr><th class="px-3 py-2 text-left">Research rank</th><th class="px-3 py-2 text-left">Symbol</th><th class="px-3 py-2 text-left">Signal date</th><th class="px-3 py-2 text-right">Estimated likelihood (95% range)</th><th class="px-3 py-2 text-right">Raw path score</th><th class="px-3 py-2 text-right">Trend · 20-day return</th><th class="px-3 py-2 text-right">50-day return</th><th class="px-3 py-2 text-right">Volume vs normal</th><th class="px-3 py-2 text-right">20-day drawdown</th><th class="px-3 py-2 text-right">Median turnover</th><th class="px-3 py-2 text-right">Recent range</th><th class="px-3 py-2 text-left">DSLX match</th></tr></thead><tbody id="kronos-results-body" class="divide-y divide-slate-100"></tbody></table></div>
+        <div class="overflow-x-auto p-5"><table class="min-w-full text-sm"><thead class="bg-cyan-50 text-xs uppercase text-cyan-900"><tr><th class="px-3 py-2 text-left">Research rank</th><th class="px-3 py-2 text-left">Symbol</th><th class="px-3 py-2 text-left">Signal date</th><th class="px-3 py-2 text-right">Profit at deadline (95% range)</th><th class="px-3 py-2 text-right">Touch p% by deadline (95% range)</th><th class="px-3 py-2 text-right">Raw profit paths</th><th class="px-3 py-2 text-right">Raw target paths</th><th class="px-3 py-2 text-right">Trend · 20-day return</th><th class="px-3 py-2 text-right">50-day return</th><th class="px-3 py-2 text-right">Volume vs normal</th><th class="px-3 py-2 text-right">20-day drawdown</th><th class="px-3 py-2 text-right">Median turnover</th><th class="px-3 py-2 text-right">Recent range</th><th class="px-3 py-2 text-left">DSLX match</th></tr></thead><tbody id="kronos-results-body" class="divide-y divide-slate-100"></tbody></table></div>
       </section>
     </div>
   </div>

@@ -94,6 +94,8 @@ def test_kronos_starts_one_bounded_job(monkeypatch, tmp_path):
     prices.mkdir()
     monkeypatch.setattr(kronos_routes, "_prices_dir", lambda: prices)
     monkeypatch.setattr(kronos_routes, "RUNS", tmp_path / "runs")
+    studies = tmp_path / "calibrations"
+    monkeypatch.setattr(kronos_routes, "CALIBRATIONS", studies)
     monkeypatch.setattr(kronos_routes, "_active", None)
     commands = []
 
@@ -127,6 +129,20 @@ def test_kronos_starts_one_bounded_job(monkeypatch, tmp_path):
         "paths": 16,
         "dslx_file": "simple_green",
     }
+    study_dir = studies / ("b" * 32)
+    study_dir.mkdir(parents=True)
+    params = KronosRequest.model_validate(payload).model_dump(exclude={"dslx_file"})
+    params["universe"] = params.pop("market")
+    params.update({"lookback": 256, "mode": "backtest"})
+    (study_dir / "summary.json").write_text(
+        json.dumps(
+            {
+                "method_version": 3,
+                "parameters": params,
+                "profit": {"calibration_eligible": False},
+            }
+        )
+    )
     first = client.post("/api/kronos/run", json=payload)
     assert first.status_code == 200
     command = commands[0][0]
@@ -137,6 +153,8 @@ def test_kronos_starts_one_bounded_job(monkeypatch, tmp_path):
     assert command[command.index("--min-20d-return-pct") + 1] == "0.0"
     assert command[command.index("--min-range-pct") + 1] == "2.0"
     assert "--dslx" in command and "--prices" in command
+    assert "--benchmark-summary" in command
+    assert "--calibration-summary" not in command
     assert client.get("/api/kronos/status").json()["active"] is True
     assert client.post("/api/kronos/run", json=payload).status_code == 409
     assert client.post("/api/kronos/cancel").json()["cancelled"] is True
@@ -188,7 +206,7 @@ def test_calibration_lookup_requires_matching_settings_and_holdout(
         json.dumps(
             {
                 "parameters": params,
-                "method_version": 2,
+                "method_version": 3,
                 "calibration_eligible": True,
                 "calibration": {"bucket_intervals": {"0": [0.1, 0.5]}},
             }
@@ -203,7 +221,7 @@ def test_calibration_lookup_requires_matching_settings_and_holdout(
         json.dumps(
             {
                 "parameters": params,
-                "method_version": 2,
+                "method_version": 3,
                 "calibration_eligible": False,
                 "calibrated_brier_test": 0.251,
                 "baseline_brier_test": 0.252,
@@ -216,6 +234,26 @@ def test_calibration_lookup_requires_matching_settings_and_holdout(
     assert status.status_code == 200
     assert status.json()["eligible"] is False
     assert status.json()["calibrated_brier_test"] == 0.251
+    summary.write_text(
+        json.dumps(
+            {
+                "parameters": params,
+                "method_version": 3,
+                "calibration_eligible": False,
+                "profit": {
+                    "calibration_eligible": True,
+                    "calibration": {"bucket_intervals": {"0": [0.4, 0.6]}},
+                },
+            }
+        )
+    )
+    assert kronos_routes._matching_calibration(payload) == summary
+    assert (
+        client.post("/api/kronos/validation-status", json=payload.model_dump()).json()[
+            "profit"
+        ]["eligible"]
+        is True
+    )
 
 
 def test_calibration_job_uses_historical_universe_and_target(monkeypatch, tmp_path):

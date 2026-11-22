@@ -116,7 +116,7 @@ def _matching_study(payload: KronosRequest) -> tuple[Path, dict] | None:
             continue
         params = summary.get("parameters", {})
         if (
-            summary.get("method_version") == 2
+            summary.get("method_version") == 3
             and params.get("mode") == "backtest"
             and all(params.get(key) == value for key, value in expected.items())
         ):
@@ -126,10 +126,11 @@ def _matching_study(payload: KronosRequest) -> tuple[Path, dict] | None:
 
 def _matching_calibration(payload: KronosRequest) -> Path | None:
     study = _matching_study(payload)
-    if (
-        study
-        and study[1].get("calibration_eligible")
+    if study and (
+        study[1].get("calibration_eligible")
         and study[1].get("calibration", {}).get("bucket_intervals")
+        or study[1].get("profit", {}).get("calibration_eligible")
+        and study[1].get("profit", {}).get("calibration", {}).get("bucket_intervals")
     ):
         return study[0]
     return None
@@ -150,6 +151,22 @@ def kronos_validation_status(payload: KronosRequest) -> dict:
         "holdout_dates": summary.get("holdout_dates"),
         "calibrated_brier_test": summary.get("calibrated_brier_test"),
         "baseline_brier_test": summary.get("baseline_brier_test"),
+        "holdout_hit_rate": summary.get("holdout_hit_rate"),
+        "holdout_rate_interval": summary.get("holdout_rate_interval"),
+        "profit": {
+            "eligible": bool(summary.get("profit", {}).get("calibration_eligible")),
+            "train": summary.get("profit", {}).get("train"),
+            "test": summary.get("profit", {}).get("test"),
+            "holdout_dates": summary.get("profit", {}).get("holdout_dates"),
+            "calibrated_brier_test": summary.get("profit", {}).get(
+                "calibrated_brier_test"
+            ),
+            "baseline_brier_test": summary.get("profit", {}).get("baseline_brier_test"),
+            "holdout_hit_rate": summary.get("profit", {}).get("holdout_hit_rate"),
+            "holdout_rate_interval": summary.get("profit", {}).get(
+                "holdout_rate_interval"
+            ),
+        },
     }
 
 
@@ -231,6 +248,9 @@ def start_kronos_run(payload: KronosRequest) -> dict:
         calibration = _matching_calibration(payload)
         if calibration:
             command.extend(["--calibration-summary", str(calibration)])
+        study = _matching_study(payload)
+        if study:
+            command.extend(["--benchmark-summary", str(study[0])])
         if strategy:
             command.extend(["--dslx", str(strategy)])
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
