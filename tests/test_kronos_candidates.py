@@ -21,6 +21,7 @@ def test_scan_candidates_filters_and_ranks_local_histories(tmp_path):
                 "FALL": {"status": "active", "asset_class": "SHARES"},
                 "QUIET": {"status": "active", "asset_class": "SHARES"},
                 "BROKEN": {"status": "active", "asset_class": "SHARES"},
+                "BADHIGH": {"status": "active", "asset_class": "SHARES"},
                 "OLD": {"status": "active", "asset_class": "SHARES"},
                 "ETF": {"status": "active", "asset_class": "SHARES", "is_etf": True},
             }
@@ -28,17 +29,26 @@ def test_scan_candidates_filters_and_ranks_local_histories(tmp_path):
     )
 
     def save(
-        symbol, end, spread, recent_volume=100_000, final_close=20.0, broken=False
+        symbol,
+        end,
+        spread,
+        recent_volume=100_000,
+        final_close=20.0,
+        broken=False,
+        bad_high=False,
     ):
         dates = pd.bdate_range(end=end, periods=70)
         close = [18.0 + index * 2 / 69 for index in range(69)] + [final_close]
         if broken:
             close[45] *= 20
+        high = [value + spread for value in close]
+        if bad_high:
+            high[45] = close[45] * 20
         pd.DataFrame(
             {
                 "Date": dates,
                 "Open": close,
-                "High": [value + spread for value in close],
+                "High": high,
                 "Low": [value - spread for value in close],
                 "Close": close,
                 "Volume": [100_000] * 65 + [recent_volume] * 5,
@@ -51,6 +61,7 @@ def test_scan_candidates_filters_and_ranks_local_histories(tmp_path):
     save("FALL", "2026-11-20", 2.0, recent_volume=400_000, final_close=18.0)
     save("QUIET", "2026-11-20", 0.1, recent_volume=500_000)
     save("BROKEN", "2026-11-20", 2.0, recent_volume=500_000, broken=True)
+    save("BADHIGH", "2026-11-20", 2.0, recent_volume=500_000, bad_high=True)
     save("OLD", "2026-10-30", 4.0, recent_volume=400_000)
     save("ETF", "2026-11-20", 5.0, recent_volume=500_000)
     selected, summary = scan_candidates(
@@ -72,6 +83,6 @@ def test_scan_candidates_filters_and_ranks_local_histories(tmp_path):
     assert selected[0]["return_50d_pct"] > 0
     assert selected[0]["drawdown_pct"] < 25
     assert summary["eligible_count"] == 2
-    assert summary["skipped_discontinuous_histories"] == 1
+    assert summary["skipped_discontinuous_histories"] == 2
     assert summary["selected_count"] == 1
     assert "30 bars" in summary["selection"]

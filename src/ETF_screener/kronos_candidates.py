@@ -29,6 +29,93 @@ def _eligible_catalogue_entry(market: str, item: dict) -> bool:
     return True
 
 
+def candidate_metrics(
+    frame: pd.DataFrame,
+    *,
+    lookback: int,
+    min_turnover: float,
+    min_price: float,
+    min_volume_ratio: float,
+    max_drawdown_pct: float,
+    min_20d_return_pct: float,
+    min_range_pct: float,
+) -> tuple[dict | None, bool]:
+    """Evaluate one dated snapshot with the same gate used for live candidates."""
+    if len(frame) < max(lookback, 61):
+        return None, False
+    context_close = frame.Close.tail(lookback).to_numpy(dtype=float)
+    if np.any(context_close <= 0) or not np.all(np.isfinite(context_close)):
+        return None, False
+    close_ratio = context_close[1:] / context_close[:-1]
+    if np.any((close_ratio >= 5) | (close_ratio <= 0.2)):
+        return None, True
+    context = frame.tail(lookback)
+    context_open = context.Open.to_numpy(dtype=float)
+    context_high = context.High.to_numpy(dtype=float)
+    if (
+        not np.all(np.isfinite(context_open))
+        or not np.all(np.isfinite(context_high))
+        or np.any(context_open <= 0)
+        or np.any(context_high >= 5 * np.maximum(context_open, context_close))
+    ):
+        return None, True
+    recent = frame.tail(61)
+    close = recent.Close.to_numpy(dtype=float)
+    high = recent.High.to_numpy(dtype=float)
+    low = recent.Low.to_numpy(dtype=float)
+    volume = recent.Volume.fillna(0).to_numpy(dtype=float)
+    if np.any(close <= 0) or not np.all(np.isfinite(close)) or close[-1] < min_price:
+        return None, False
+    turnover = float(np.median(close[-20:] * volume[-20:]))
+    if not np.isfinite(turnover) or turnover < min_turnover:
+        return None, False
+    baseline_volume = float(np.median(volume[-60:-5]))
+    recent_volume = float(np.median(volume[-5:]))
+    if baseline_volume <= 0 or not np.isfinite(baseline_volume):
+        return None, False
+    volume_ratio = recent_volume / baseline_volume
+    if not np.isfinite(volume_ratio) or volume_ratio < min_volume_ratio:
+        return None, False
+    recent_close = close[-20:]
+    peak = np.maximum.accumulate(recent_close)
+    drawdown_pct = float(np.max((peak - recent_close) / peak) * 100)
+    if drawdown_pct > max_drawdown_pct:
+        return None, False
+    return_20d_pct = float((close[-1] / close[-21] - 1) * 100)
+    if return_20d_pct <= min_20d_return_pct:
+        return None, False
+    return_50d_pct = float((close[-1] / close[-51] - 1) * 100)
+    sma20 = float(np.mean(recent_close))
+    sma50 = float(np.mean(close[-50:]))
+    prior_sma50 = float(np.mean(close[-60:-10]))
+    if (
+        close[-1] <= sma20
+        or return_50d_pct <= 0
+        or sma20 <= sma50
+        or sma50 <= prior_sma50
+    ):
+        return None, False
+    true_range = np.maximum.reduce(
+        [
+            high[1:] - low[1:],
+            np.abs(high[1:] - close[:-1]),
+            np.abs(low[1:] - close[:-1]),
+        ]
+    )
+    atr_pct = float(np.median(true_range[-20:] / close[-20:]) * 100)
+    if not np.isfinite(atr_pct) or atr_pct < min_range_pct:
+        return None, False
+    return {
+        "latest_date": str(pd.Timestamp(frame.Date.iloc[-1]).date()),
+        "atr_pct": round(atr_pct, 4),
+        "median_turnover": round(turnover, 2),
+        "volume_ratio": round(volume_ratio, 4),
+        "drawdown_pct": round(drawdown_pct, 4),
+        "return_20d_pct": round(return_20d_pct, 4),
+        "return_50d_pct": round(return_50d_pct, 4),
+    }, False
+
+
 def scan_candidates(
     market: str,
     prices: Path,
@@ -72,77 +159,20 @@ def scan_candidates(
             )
             frame = frame.dropna(subset=["Date", "Open", "High", "Low", "Close"])
             frame = frame.sort_values("Date").drop_duplicates("Date", keep="last")
-            if len(frame) < max(lookback, 61):
-                continue
-            context_close = frame.Close.tail(lookback).to_numpy(dtype=float)
-            if np.any(context_close <= 0) or not np.all(np.isfinite(context_close)):
-                continue
-            close_ratio = context_close[1:] / context_close[:-1]
-            if np.any((close_ratio >= 5) | (close_ratio <= 0.2)):
-                discontinuous_count += 1
-                continue
-            recent = frame.tail(61)
-            close = recent.Close.to_numpy(dtype=float)
-            high = recent.High.to_numpy(dtype=float)
-            low = recent.Low.to_numpy(dtype=float)
-            volume = recent.Volume.fillna(0).to_numpy(dtype=float)
-            if (
-                np.any(close <= 0)
-                or not np.all(np.isfinite(close))
-                or close[-1] < min_price
-            ):
-                continue
-            turnover = float(np.median(close[-20:] * volume[-20:]))
-            if not np.isfinite(turnover) or turnover < min_turnover:
-                continue
-            baseline_volume = float(np.median(volume[-60:-5]))
-            recent_volume = float(np.median(volume[-5:]))
-            if baseline_volume <= 0 or not np.isfinite(baseline_volume):
-                continue
-            volume_ratio = recent_volume / baseline_volume
-            if not np.isfinite(volume_ratio) or volume_ratio < min_volume_ratio:
-                continue
-            recent_close = close[-20:]
-            peak = np.maximum.accumulate(recent_close)
-            drawdown_pct = float(np.max((peak - recent_close) / peak) * 100)
-            if drawdown_pct > max_drawdown_pct:
-                continue
-            return_20d_pct = float((close[-1] / close[-21] - 1) * 100)
-            if return_20d_pct <= min_20d_return_pct:
-                continue
-            return_50d_pct = float((close[-1] / close[-51] - 1) * 100)
-            sma20 = float(np.mean(recent_close))
-            sma50 = float(np.mean(close[-50:]))
-            prior_sma50 = float(np.mean(close[-60:-10]))
-            if (
-                close[-1] <= sma20
-                or return_50d_pct <= 0
-                or sma20 <= sma50
-                or sma50 <= prior_sma50
-            ):
-                continue
-            true_range = np.maximum.reduce(
-                [
-                    high[1:] - low[1:],
-                    np.abs(high[1:] - close[:-1]),
-                    np.abs(low[1:] - close[:-1]),
-                ]
+            metrics, discontinuous = candidate_metrics(
+                frame,
+                lookback=lookback,
+                min_turnover=min_turnover,
+                min_price=min_price,
+                min_volume_ratio=min_volume_ratio,
+                max_drawdown_pct=max_drawdown_pct,
+                min_20d_return_pct=min_20d_return_pct,
+                min_range_pct=min_range_pct,
             )
-            atr_pct = float(np.median(true_range[-20:] / close[-20:]) * 100)
-            if not np.isfinite(atr_pct) or atr_pct < min_range_pct:
+            discontinuous_count += discontinuous
+            if metrics is None:
                 continue
-            candidates.append(
-                {
-                    "ticker": symbol,
-                    "latest_date": str(pd.Timestamp(frame.Date.iloc[-1]).date()),
-                    "atr_pct": round(atr_pct, 4),
-                    "median_turnover": round(turnover, 2),
-                    "volume_ratio": round(volume_ratio, 4),
-                    "drawdown_pct": round(drawdown_pct, 4),
-                    "return_20d_pct": round(return_20d_pct, 4),
-                    "return_50d_pct": round(return_50d_pct, 4),
-                }
-            )
+            candidates.append({"ticker": symbol, **metrics})
         except (OSError, ValueError, KeyError, TypeError):
             continue
     if not candidates:

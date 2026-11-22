@@ -23,6 +23,7 @@ from ETF_screener.config_loader import get_paths
 ROOT = Path(__file__).resolve().parents[3]
 RUNNER = ROOT / "scripts" / "kronos_target_research.py"
 RUNS = ROOT / "data" / "kronos" / "dashboard-runs"
+CALIBRATIONS = ROOT / "data" / "kronos" / "calibration-runs"
 DSLX = ROOT / "strategies" / "dslx"
 RUN_RE = re.compile(r"^[a-f0-9]{32}$")
 
@@ -76,13 +77,79 @@ def _status_locked() -> dict:
         ),
         lines[-1] if lines else "",
     )
+    if _active.get("mode") == "calibrate":
+        selected = sum(
+            int(match.group(1))
+            for line in lines
+            if (match := re.match(r"^\d{4}-\d{2}-\d{2}: (\d+) selected", line))
+        )
+        scored = sum(
+            bool(re.match(r"^[A-Z0-9.\-]+ \d{4}-\d{2}-\d{2}:", line)) for line in lines
+        )
+        if selected:
+            progress = (
+                f"{progress} · {scored}/{selected} ({100 * scored / selected:.0f}%)"
+            )
     return {
         "active": code is None,
         "run_id": _active["run_id"],
+        "mode": _active.get("mode", "score"),
         "exit_code": code,
         "progress": progress,
         "error": "\n".join(lines[-6:]) if code not in (None, 0) else None,
         "cancelled": bool(_active.get("cancelled")),
+    }
+
+
+def _matching_study(payload: KronosRequest) -> tuple[Path, dict] | None:
+    expected = payload.model_dump(exclude={"dslx_file"})
+    expected["universe"] = expected.pop("market")
+    expected["lookback"] = 256
+    for path in sorted(
+        CALIBRATIONS.glob("*/summary.json"),
+        key=lambda item: item.stat().st_mtime,
+        reverse=True,
+    ):
+        try:
+            summary = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        params = summary.get("parameters", {})
+        if (
+            summary.get("method_version") == 2
+            and params.get("mode") == "backtest"
+            and all(params.get(key) == value for key, value in expected.items())
+        ):
+            return path, summary
+    return None
+
+
+def _matching_calibration(payload: KronosRequest) -> Path | None:
+    study = _matching_study(payload)
+    if (
+        study
+        and study[1].get("calibration_eligible")
+        and study[1].get("calibration", {}).get("bucket_intervals")
+    ):
+        return study[0]
+    return None
+
+
+@router.post("/validation-status")
+def kronos_validation_status(payload: KronosRequest) -> dict:
+    study = _matching_study(payload)
+    if study is None:
+        return {"available": False}
+    path, summary = study
+    return {
+        "available": True,
+        "run_id": path.parent.name,
+        "eligible": bool(summary.get("calibration_eligible")),
+        "train": summary.get("train"),
+        "test": summary.get("test"),
+        "holdout_dates": summary.get("holdout_dates"),
+        "calibrated_brier_test": summary.get("calibrated_brier_test"),
+        "baseline_brier_test": summary.get("baseline_brier_test"),
     }
 
 
@@ -161,6 +228,9 @@ def start_kronos_run(payload: KronosRequest) -> dict:
             "--output",
             str(directory),
         ]
+        calibration = _matching_calibration(payload)
+        if calibration:
+            command.extend(["--calibration-summary", str(calibration)])
         if strategy:
             command.extend(["--dslx", str(strategy)])
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
@@ -185,8 +255,99 @@ def start_kronos_run(payload: KronosRequest) -> dict:
             "directory": directory,
             "log_path": log_path,
             "cancelled": False,
+            "mode": "score",
         }
         return {"run_id": run_id, "active": True}
+
+
+@router.post("/calibrate")
+def start_kronos_calibration(payload: KronosRequest) -> dict:
+    if not RUNNER.is_file():
+        raise HTTPException(
+            status_code=503, detail="Kronos research runner is unavailable"
+        )
+    with _lock:
+        if _status_locked()["active"]:
+            raise HTTPException(
+                status_code=409, detail="A Kronos job is already running"
+            )
+        run_id = uuid4().hex
+        CALIBRATIONS.mkdir(parents=True, exist_ok=True)
+        directory = CALIBRATIONS / run_id
+        command = [
+            sys.executable,
+            str(RUNNER),
+            "backtest",
+            "--universe",
+            payload.market,
+            "--max-stocks",
+            str(payload.max_stocks),
+            "--min-turnover",
+            str(payload.min_turnover),
+            "--min-price",
+            str(payload.min_price),
+            "--min-volume-ratio",
+            str(payload.min_volume_ratio),
+            "--max-drawdown-pct",
+            str(payload.max_drawdown_pct),
+            "--min-20d-return-pct",
+            str(payload.min_20d_return_pct),
+            "--min-range-pct",
+            str(payload.min_range_pct),
+            "--profit-pct",
+            str(payload.profit_pct),
+            "--days",
+            str(payload.days),
+            "--paths",
+            str(payload.paths),
+            "--lookback",
+            "256",
+            "--step",
+            "20",
+            "--start",
+            "2024-01-01",
+            "--end",
+            datetime.now(timezone.utc).date().isoformat(),
+            "--prices",
+            str(_prices_dir()),
+            "--output",
+            str(directory),
+        ]
+        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        log_path = CALIBRATIONS / f"{run_id}.log"
+        with log_path.open("w", encoding="utf-8") as log:
+            try:
+                process = subprocess.Popen(
+                    command,
+                    cwd=ROOT,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    creationflags=flags,
+                )
+            except OSError as exc:
+                raise HTTPException(
+                    status_code=503, detail=f"Could not start calibration: {exc}"
+                ) from exc
+        global _active
+        _active = {
+            "run_id": run_id,
+            "process": process,
+            "directory": directory,
+            "log_path": log_path,
+            "cancelled": False,
+            "mode": "calibrate",
+        }
+        return {"run_id": run_id, "active": True}
+
+
+@router.get("/calibrations/{run_id}")
+def get_kronos_calibration(run_id: str) -> dict:
+    if not RUN_RE.fullmatch(run_id):
+        raise HTTPException(status_code=400, detail="Invalid run ID")
+    summary_path = CALIBRATIONS / run_id / "summary.json"
+    if not summary_path.is_file():
+        raise HTTPException(status_code=404, detail="Calibration is not finished")
+    return json.loads(summary_path.read_text(encoding="utf-8"))
 
 
 @router.post("/cancel")

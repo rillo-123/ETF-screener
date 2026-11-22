@@ -22,11 +22,22 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(SOURCE))
 
 from ETF_screener.dslx import DSLXProgramInterpreter  # noqa: E402
-from ETF_screener.kronos_candidates import scan_candidates  # noqa: E402
+from ETF_screener.kronos_candidates import (  # noqa: E402
+    CATALOGUES,
+    TICKER_RE,
+    _eligible_catalogue_entry,
+    candidate_metrics,
+    scan_candidates,
+)
+from ETF_screener.kronos_outcomes import (  # noqa: E402
+    FRICTION,
+    realized_outcome,
+    target_price,
+)
 from model import Kronos, KronosPredictor, KronosTokenizer  # noqa: E402
 
 PRICE_COLUMNS = ("Open", "High", "Low", "Close")
-FRICTION = 0.0015
+CALIBRATION_METHOD_VERSION = 2
 
 
 def load_frame(path: Path) -> pd.DataFrame:
@@ -55,30 +66,6 @@ def input_candles(snapshot: pd.DataFrame, lookback: int) -> pd.DataFrame:
     return candles[["open", "high", "low", "close", "volume", "amount"]].reset_index(
         drop=True
     )
-
-
-def target_price(entry: float, profit_pct: float, friction: float) -> float:
-    return entry * (1 + friction) * (1 + profit_pct / 100) / (1 - friction)
-
-
-def realized_outcome(
-    frame: pd.DataFrame, signal_index: int, profit_pct: float, days: int
-) -> dict:
-    first = signal_index + 1
-    end = first + days
-    if end > len(frame):
-        return {"complete": False, "hit": None, "entry_date": None, "deadline": None}
-    entry = float(frame.iloc[first].Open)
-    target = target_price(entry, profit_pct, FRICTION)
-    highs = frame.iloc[first:end].High.to_numpy(dtype=float)
-    hit_indexes = np.flatnonzero(highs >= target)
-    return {
-        "complete": True,
-        "hit": int(len(hit_indexes) > 0),
-        "entry_date": str(frame.iloc[first].Date.date()),
-        "deadline": str(frame.iloc[end - 1].Date.date()),
-        "first_hit_day": int(hit_indexes[0] + 1) if len(hit_indexes) else None,
-    }
 
 
 def dslx_match(
@@ -150,11 +137,85 @@ def candidate_indexes(frame: pd.DataFrame, args: argparse.Namespace) -> list[int
     return [int(index) for index in eligible[:: args.step]]
 
 
+def historical_universe_snapshots(args: argparse.Namespace) -> list[tuple]:
+    """Select each backtest cohort using only prices known on its signal date."""
+    catalogue = json.loads((ROOT / "config" / CATALOGUES[args.universe]).read_text())
+    frames = {}
+    for ticker, item in catalogue.items():
+        symbol = str(ticker).upper()
+        if not TICKER_RE.fullmatch(symbol) or not _eligible_catalogue_entry(
+            args.universe, item
+        ):
+            continue
+        path = args.prices / f"{symbol.lower()}_data.parquet"
+        if path.is_file():
+            try:
+                frames[symbol] = load_frame(path)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+    print(f"Loaded {len(frames)} local histories for dated selection", flush=True)
+    work = []
+    for date in pd.bdate_range(args.start, args.end, freq=f"{args.step}B"):
+        eligible = []
+        for ticker, frame in frames.items():
+            index = int(frame.Date.searchsorted(date, side="right") - 1)
+            if index < 0:
+                continue
+            if (date - frame.Date.iloc[index]).days > 4:
+                continue
+            snapshot = frame.iloc[: index + 1]
+            metrics, _ = candidate_metrics(
+                snapshot,
+                lookback=args.lookback,
+                min_turnover=args.min_turnover,
+                min_price=args.min_price,
+                min_volume_ratio=args.min_volume_ratio,
+                max_drawdown_pct=args.max_drawdown_pct,
+                min_20d_return_pct=args.min_20d_return_pct,
+                min_range_pct=args.min_range_pct,
+            )
+            if metrics is not None:
+                eligible.append((ticker, frame, index, metrics))
+        eligible.sort(
+            key=lambda row: (
+                -row[3]["volume_ratio"],
+                -row[3]["median_turnover"],
+                row[0],
+            )
+        )
+        chosen = eligible[: args.max_stocks]
+        work.extend(chosen)
+        print(
+            f"{date.date()}: {len(chosen)} selected of {len(eligible)} eligible",
+            flush=True,
+        )
+    return work
+
+
 def calibrated_probability(raw_score: float, calibration: dict) -> float:
     bucket = int(np.searchsorted(calibration["edges"], raw_score, side="right"))
     return float(
         calibration["bucket_rates"].get(str(bucket), calibration["global_rate"])
     )
+
+
+def probability_interval(raw_score: float, calibration: dict) -> tuple[float, float]:
+    bucket = int(np.searchsorted(calibration["edges"], raw_score, side="right"))
+    low, high = calibration["bucket_intervals"].get(
+        str(bucket), calibration["global_interval"]
+    )
+    return float(low), float(high)
+
+
+def date_bootstrap_interval(rows: pd.DataFrame, seed: int) -> list[float]:
+    """Resample entire signal dates to retain same-day ticker dependence."""
+    by_date = rows.groupby("signal_date").hit.agg(["sum", "count"])
+    hits = by_date["sum"].to_numpy(dtype=float)
+    counts = by_date["count"].to_numpy(dtype=float)
+    rng = np.random.default_rng(seed)
+    samples = rng.integers(0, len(by_date), size=(1000, len(by_date)))
+    rates = (hits[samples].sum(axis=1) + 1) / (counts[samples].sum(axis=1) + 2)
+    return [float(x) for x in np.quantile(rates, [0.025, 0.975])]
 
 
 def calibration_and_comparison(rows: pd.DataFrame, top_k: int) -> dict:
@@ -205,6 +266,14 @@ def calibration_and_comparison(rows: pd.DataFrame, top_k: int) -> dict:
             int(bucket): float((group.hit.sum() + 1) / (len(group) + 2))
             for bucket, group in train.groupby(train_bucket)
         }
+        bucket_counts = {
+            int(bucket): [int(group.hit.sum()), len(group)]
+            for bucket, group in train.groupby(train_bucket)
+        }
+        bucket_intervals = {
+            int(bucket): date_bootstrap_interval(group, 20261122 + int(bucket))
+            for bucket, group in train.groupby(train_bucket)
+        }
         global_rate = float((train.hit.sum() + 1) / (len(train) + 2))
         test["calibrated_score"] = [
             rates.get(int(bucket), global_rate) for bucket in test_bucket
@@ -212,10 +281,21 @@ def calibration_and_comparison(rows: pd.DataFrame, top_k: int) -> dict:
         summary["calibrated_brier_test"] = float(
             np.mean((test.calibrated_score - test.hit) ** 2)
         )
+        summary["holdout_buckets"] = {
+            str(int(bucket)): {
+                "n": len(group),
+                "observed_hit_rate": float(group.hit.mean()),
+                "estimated_probability": rates.get(int(bucket), global_rate),
+            }
+            for bucket, group in test.groupby(test_bucket)
+        }
         summary["baseline_brier_test"] = float(np.mean((global_rate - test.hit) ** 2))
         summary["calibration"] = {
             "edges": edges.tolist(),
             "bucket_rates": rates,
+            "bucket_counts": bucket_counts,
+            "bucket_intervals": bucket_intervals,
+            "global_interval": date_bootstrap_interval(train, 20261122),
             "global_rate": global_rate,
             "training_hits": int(train.hit.sum()),
             "training_rows": len(train),
@@ -296,8 +376,6 @@ def main() -> None:
         parser.error("provide --tickers, --universe, or --reuse-observations")
     if args.tickers and args.universe:
         parser.error("choose either --tickers or --universe")
-    if args.universe and args.mode != "score":
-        parser.error("--universe applies only to score mode")
     if args.reuse_observations and args.mode != "backtest":
         parser.error("--reuse-observations applies only to backtest")
     interpreter = (
@@ -324,11 +402,41 @@ def main() -> None:
         for ticker, group in original.groupby("ticker"):
             frame = load_frame(args.prices / f"{ticker.lower()}_data.parquet")
             for row in group.to_dict("records"):
-                snapshot = frame[frame.Date <= pd.Timestamp(row["signal_date"])]
+                signal_date = pd.Timestamp(row["signal_date"])
+                signal_index = int(frame.Date.searchsorted(signal_date))
+                if (
+                    signal_index >= len(frame)
+                    or frame.Date.iloc[signal_index] != signal_date
+                ):
+                    raise ValueError(
+                        f"{ticker}: missing historical signal date {signal_date}"
+                    )
+                snapshot = frame.iloc[: signal_index + 1]
+                if source_parameters.get("universe"):
+                    metrics, _ = candidate_metrics(
+                        snapshot,
+                        lookback=args.lookback,
+                        min_turnover=args.min_turnover,
+                        min_price=args.min_price,
+                        min_volume_ratio=args.min_volume_ratio,
+                        max_drawdown_pct=args.max_drawdown_pct,
+                        min_20d_return_pct=args.min_20d_return_pct,
+                        min_range_pct=args.min_range_pct,
+                    )
+                    if metrics is None:
+                        continue
                 row["dslx_match"] = dslx_match(interpreter, ticker, snapshot)
+                row.update(
+                    realized_outcome(frame, signal_index, args.profit_pct, args.days)
+                )
                 rows.append(row)
     else:
-        if args.universe:
+        historical_work = (
+            historical_universe_snapshots(args)
+            if args.universe and args.mode == "backtest"
+            else None
+        )
+        if args.universe and args.mode == "score":
             print(f"Scanning local {args.universe} histories…", flush=True)
             candidates, selection = scan_candidates(
                 args.universe,
@@ -352,64 +460,62 @@ def main() -> None:
                 flush=True,
             )
         predictor = load_predictor(args.device)
-        for ticker in args.tickers:
-            path = args.prices / f"{ticker.lower()}_data.parquet"
-            frame = load_frame(path)
-            for index in candidate_indexes(frame, args):
-                snapshot = frame.iloc[: index + 1]
-                actual_future = frame.Date.iloc[index + 1 : index + 1 + args.days]
-                if len(actual_future) == args.days:
-                    future_dates = actual_future
-                elif args.mode == "score":
-                    future_dates = pd.Series(
-                        pd.bdate_range(
-                            frame.Date.iloc[index] + pd.Timedelta(days=1),
-                            periods=args.days,
-                        )
-                    )
-                else:
-                    continue
-                outcome = realized_outcome(frame, index, args.profit_pct, args.days)
-                row = {
-                    "ticker": ticker.upper(),
-                    "signal_date": str(frame.Date.iloc[index].date()),
-                    "raw_score": raw_path_score(
-                        predictor,
-                        snapshot,
-                        future_dates,
-                        profit_pct=args.profit_pct,
-                        days=args.days,
-                        paths=args.paths,
-                        seed=args.seed + len(rows) * args.paths,
-                        lookback=args.lookback,
-                    ),
-                    "dslx_match": dslx_match(interpreter, ticker.upper(), snapshot),
-                    **outcome,
-                }
-                if ticker.upper() in candidate_details:
-                    row["candidate_atr_pct"] = candidate_details[ticker.upper()][
-                        "atr_pct"
-                    ]
-                    row["candidate_median_turnover"] = candidate_details[
-                        ticker.upper()
-                    ]["median_turnover"]
-                    row["candidate_volume_ratio"] = candidate_details[ticker.upper()][
-                        "volume_ratio"
-                    ]
-                    row["candidate_drawdown_pct"] = candidate_details[ticker.upper()][
-                        "drawdown_pct"
-                    ]
-                    row["candidate_return_20d_pct"] = candidate_details[ticker.upper()][
-                        "return_20d_pct"
-                    ]
-                    row["candidate_return_50d_pct"] = candidate_details[ticker.upper()][
-                        "return_50d_pct"
-                    ]
-                rows.append(row)
-                print(
-                    f"{row['ticker']} {row['signal_date']}: {row['raw_score']:.3f}",
-                    flush=True,
+        if historical_work is None:
+            work = []
+            for ticker in args.tickers:
+                frame = load_frame(args.prices / f"{ticker.lower()}_data.parquet")
+                work.extend(
+                    (ticker, frame, index, candidate_details.get(ticker.upper()))
+                    for index in candidate_indexes(frame, args)
                 )
+        else:
+            work = historical_work
+        for ticker, frame, index, details in work:
+            snapshot = frame.iloc[: index + 1]
+            actual_future = frame.Date.iloc[index + 1 : index + 1 + args.days]
+            if len(actual_future) == args.days:
+                future_dates = actual_future
+            elif args.mode == "score":
+                future_dates = pd.Series(
+                    pd.bdate_range(
+                        frame.Date.iloc[index] + pd.Timedelta(days=1),
+                        periods=args.days,
+                    )
+                )
+            else:
+                continue
+            outcome = realized_outcome(frame, index, args.profit_pct, args.days)
+            row = {
+                "ticker": ticker.upper(),
+                "signal_date": str(frame.Date.iloc[index].date()),
+                "raw_score": raw_path_score(
+                    predictor,
+                    snapshot,
+                    future_dates,
+                    profit_pct=args.profit_pct,
+                    days=args.days,
+                    paths=args.paths,
+                    seed=args.seed + len(rows) * args.paths,
+                    lookback=args.lookback,
+                ),
+                "dslx_match": dslx_match(interpreter, ticker.upper(), snapshot),
+                **outcome,
+            }
+            if details is not None:
+                for metric in (
+                    "atr_pct",
+                    "median_turnover",
+                    "volume_ratio",
+                    "drawdown_pct",
+                    "return_20d_pct",
+                    "return_50d_pct",
+                ):
+                    row[f"candidate_{metric}"] = details[metric]
+            rows.append(row)
+            print(
+                f"{row['ticker']} {row['signal_date']}: {row['raw_score']:.3f}",
+                flush=True,
+            )
     result = pd.DataFrame(rows)
     if args.mode == "score" and len(result):
         result = result.sort_values(
@@ -420,15 +526,26 @@ def main() -> None:
         )
         if args.calibration_summary:
             past = json.loads(args.calibration_summary.read_text(encoding="utf-8"))
+            if past.get("method_version") != CALIBRATION_METHOD_VERSION:
+                parser.error("calibration outcome and data-quality rules are outdated")
             parameters = past["parameters"]
-            if (
-                parameters["profit_pct"] != args.profit_pct
-                or parameters["days"] != args.days
-                or parameters["lookback"] != args.lookback
-                or parameters["paths"] != args.paths
-            ):
+            matched = (
+                "profit_pct",
+                "days",
+                "lookback",
+                "paths",
+                "universe",
+                "max_stocks",
+                "min_turnover",
+                "min_price",
+                "min_volume_ratio",
+                "max_drawdown_pct",
+                "min_20d_return_pct",
+                "min_range_pct",
+            )
+            if any(parameters.get(key) != getattr(args, key) for key in matched):
                 parser.error(
-                    "calibration target, horizon, lookback, and path count must match"
+                    "calibration target, model, market, and candidate rules must match"
                 )
             if not past.get("calibration_eligible"):
                 parser.error("calibration summary has no holdout-eligible calibration")
@@ -440,6 +557,12 @@ def main() -> None:
                 calibrated_probability(score, past["calibration"])
                 for score in result.raw_score
             ]
+            intervals = [
+                probability_interval(score, past["calibration"])
+                for score in result.raw_score
+            ]
+            result["probability_low"] = [bounds[0] for bounds in intervals]
+            result["probability_high"] = [bounds[1] for bounds in intervals]
             result = result.sort_values(
                 ["calibrated_probability", "raw_score", "ticker"],
                 ascending=[False, False, True],
@@ -460,9 +583,23 @@ def main() -> None:
     }
     if selection is not None:
         summary["candidate_selection"] = selection
+    if args.calibration_summary:
+        summary["calibration_source"] = str(args.calibration_summary)
+        summary["calibration_validation"] = {
+            key: past.get(key)
+            for key in (
+                "train",
+                "test",
+                "holdout_dates",
+                "calibrated_brier_test",
+                "baseline_brier_test",
+                "holdout_hit_rate",
+            )
+        }
     summary["raw_score_note"] = (
         "Fraction of sampled Kronos paths touching the net target; not a calibrated probability."
     )
+    summary["method_version"] = CALIBRATION_METHOD_VERSION
     (args.output / "summary.json").write_text(
         json.dumps(summary, indent=2), encoding="utf-8"
     )

@@ -160,3 +160,96 @@ def test_kronos_saved_run_is_read_and_downloaded(monkeypatch, tmp_path):
     assert result.json()["rows"][0]["raw_score"] == "0.25"
     assert client.get(f"/api/kronos/runs/{run_id}/download").status_code == 200
     assert client.get("/api/kronos/runs/not-an-id").status_code == 400
+
+
+def test_calibration_lookup_requires_matching_settings_and_holdout(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(kronos_routes, "CALIBRATIONS", tmp_path)
+    payload = KronosRequest.model_validate(
+        {
+            "market": "nasdaq",
+            "max_stocks": 10,
+            "min_turnover": 1_000_000,
+            "min_price": 5,
+            "profit_pct": 15,
+            "days": 30,
+            "paths": 8,
+        }
+    )
+    folder = tmp_path / ("a" * 32)
+    folder.mkdir()
+    params = payload.model_dump(exclude={"dslx_file"})
+    params["universe"] = params.pop("market")
+    params["lookback"] = 256
+    params["mode"] = "backtest"
+    summary = folder / "summary.json"
+    summary.write_text(
+        json.dumps(
+            {
+                "parameters": params,
+                "method_version": 2,
+                "calibration_eligible": True,
+                "calibration": {"bucket_intervals": {"0": [0.1, 0.5]}},
+            }
+        )
+    )
+    assert kronos_routes._matching_calibration(payload) == summary
+    assert (
+        kronos_routes._matching_calibration(payload.model_copy(update={"days": 20}))
+        is None
+    )
+    summary.write_text(
+        json.dumps(
+            {
+                "parameters": params,
+                "method_version": 2,
+                "calibration_eligible": False,
+                "calibrated_brier_test": 0.251,
+                "baseline_brier_test": 0.252,
+                "calibration": {"bucket_intervals": {"0": [0.1, 0.5]}},
+            }
+        )
+    )
+    assert kronos_routes._matching_calibration(payload) is None
+    status = client.post("/api/kronos/validation-status", json=payload.model_dump())
+    assert status.status_code == 200
+    assert status.json()["eligible"] is False
+    assert status.json()["calibrated_brier_test"] == 0.251
+
+
+def test_calibration_job_uses_historical_universe_and_target(monkeypatch, tmp_path):
+    monkeypatch.setattr(kronos_routes, "CALIBRATIONS", tmp_path / "calibrations")
+    monkeypatch.setattr(kronos_routes, "_prices_dir", lambda: tmp_path / "prices")
+    monkeypatch.setattr(kronos_routes, "_active", None)
+    commands = []
+
+    class FakeProcess:
+        def poll(self):
+            return None
+
+    def fake_popen(command, **kwargs):
+        commands.append(command)
+        return FakeProcess()
+
+    monkeypatch.setattr(kronos_routes.subprocess, "Popen", fake_popen)
+    payload = {
+        "market": "nasdaq",
+        "max_stocks": 10,
+        "min_turnover": 1_000_000,
+        "min_price": 5,
+        "profit_pct": 15,
+        "days": 30,
+        "paths": 8,
+    }
+    response = client.post("/api/kronos/calibrate", json=payload)
+    assert response.status_code == 200
+    command = commands[0]
+    assert command[2:5] == ["backtest", "--universe", "nasdaq"]
+    assert command[command.index("--profit-pct") + 1] == "15.0"
+    assert command[command.index("--days") + 1] == "30"
+    log = tmp_path / "calibrations" / f"{response.json()['run_id']}.log"
+    log.write_text("2024-01-01: 2 selected of 3 eligible\nAAA 2024-01-01: 0.125\n")
+    status = client.get("/api/kronos/status").json()
+    assert status["mode"] == "calibrate"
+    assert "1/2 (50%)" in status["progress"]
