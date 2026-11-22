@@ -402,6 +402,9 @@ def main() -> None:
                     row["candidate_return_20d_pct"] = candidate_details[ticker.upper()][
                         "return_20d_pct"
                     ]
+                    row["candidate_return_50d_pct"] = candidate_details[ticker.upper()][
+                        "return_50d_pct"
+                    ]
                 rows.append(row)
                 print(
                     f"{row['ticker']} {row['signal_date']}: {row['raw_score']:.3f}",

@@ -55,6 +55,7 @@ def scan_candidates(
     )
     candidates = []
     local_count = 0
+    discontinuous_count = 0
     for ticker, item in catalogue.items():
         symbol = str(ticker).upper()
         if not TICKER_RE.fullmatch(symbol) or not _eligible_catalogue_entry(
@@ -71,7 +72,14 @@ def scan_candidates(
             )
             frame = frame.dropna(subset=["Date", "Open", "High", "Low", "Close"])
             frame = frame.sort_values("Date").drop_duplicates("Date", keep="last")
-            if len(frame) < lookback:
+            if len(frame) < max(lookback, 61):
+                continue
+            context_close = frame.Close.tail(lookback).to_numpy(dtype=float)
+            if np.any(context_close <= 0) or not np.all(np.isfinite(context_close)):
+                continue
+            close_ratio = context_close[1:] / context_close[:-1]
+            if np.any((close_ratio >= 5) | (close_ratio <= 0.2)):
+                discontinuous_count += 1
                 continue
             recent = frame.tail(61)
             close = recent.Close.to_numpy(dtype=float)
@@ -102,7 +110,16 @@ def scan_candidates(
             return_20d_pct = float((close[-1] / close[-21] - 1) * 100)
             if return_20d_pct <= min_20d_return_pct:
                 continue
-            if close[-1] <= float(np.mean(recent_close)):
+            return_50d_pct = float((close[-1] / close[-51] - 1) * 100)
+            sma20 = float(np.mean(recent_close))
+            sma50 = float(np.mean(close[-50:]))
+            prior_sma50 = float(np.mean(close[-60:-10]))
+            if (
+                close[-1] <= sma20
+                or return_50d_pct <= 0
+                or sma20 <= sma50
+                or sma50 <= prior_sma50
+            ):
                 continue
             true_range = np.maximum.reduce(
                 [
@@ -123,6 +140,7 @@ def scan_candidates(
                     "volume_ratio": round(volume_ratio, 4),
                     "drawdown_pct": round(drawdown_pct, 4),
                     "return_20d_pct": round(return_20d_pct, 4),
+                    "return_50d_pct": round(return_50d_pct, 4),
                 }
             )
         except (OSError, ValueError, KeyError, TypeError):
@@ -143,9 +161,10 @@ def scan_candidates(
         "catalogue_count": len(catalogue),
         "local_histories": local_count,
         "eligible_count": len(fresh),
+        "skipped_discontinuous_histories": discontinuous_count,
         "selected_count": len(selected),
         "newest_market_date": newest,
-        "selection": f"Highest recent volume relative to baseline among liquid, fresh histories with at least {lookback} bars, 20-session return above {min_20d_return_pct}%, close above its 20-session average, median daily range at least {min_range_pct}%, and drawdown at or below {max_drawdown_pct}%",
+        "selection": f"Highest recent volume relative to baseline among liquid, fresh histories with at least {lookback} bars, 20-session return above {min_20d_return_pct}%, positive 50-session return, rising 50-session average, close above its 20-session average, median daily range at least {min_range_pct}%, and drawdown at or below {max_drawdown_pct}%",
         "min_turnover": min_turnover,
         "min_price": min_price,
         "min_volume_ratio": min_volume_ratio,

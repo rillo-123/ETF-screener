@@ -100,6 +100,7 @@ async function showKronosRun(runId) {
       row.rank || "", row.ticker || "", row.signal_date || "",
       Number.isFinite(Number(row.raw_score)) ? `${(Number(row.raw_score) * 100).toFixed(1)}% of paths` : "—",
       null,
+      row.candidate_return_50d_pct !== undefined && row.candidate_return_50d_pct !== "" ? `${Number(row.candidate_return_50d_pct) >= 0 ? "+" : ""}${Number(row.candidate_return_50d_pct).toFixed(1)}%` : "—",
       row.candidate_volume_ratio !== undefined && row.candidate_volume_ratio !== "" ? `${Number(row.candidate_volume_ratio).toFixed(2)}×` : "—",
       row.candidate_drawdown_pct !== undefined && row.candidate_drawdown_pct !== "" ? `${Number(row.candidate_drawdown_pct).toFixed(1)}%` : "—",
       row.candidate_median_turnover ? Number(row.candidate_median_turnover).toLocaleString() : "—",
@@ -108,7 +109,7 @@ async function showKronosRun(runId) {
     ];
     cells.forEach((value, index) => {
       const td = document.createElement("td");
-      td.className = `px-3 py-3 ${index >= 3 && index <= 8 ? "text-right font-mono" : ""}`;
+      td.className = `px-3 py-3 ${index >= 3 && index <= 9 ? "text-right font-mono" : ""}`;
       if (index === 4) td.appendChild(kronosTrendGauge(row.candidate_return_20d_pct));
       else td.textContent = value;
       tr.appendChild(td);
@@ -120,8 +121,9 @@ async function showKronosRun(runId) {
   const latest = selection.newest_market_date ? new Date(`${selection.newest_market_date}T00:00:00`) : null;
   const ageDays = latest ? Math.floor((Date.now() - latest.getTime()) / 86400000) : 0;
   const staleNote = ageDays > 7 ? ` Market history is ${ageDays} days old; refresh prices before using this watchlist.` : "";
+  const excludedNote = selection.skipped_discontinuous_histories ? ` ${selection.skipped_discontinuous_histories} histories excluded for price-scale breaks.` : "";
   document.getElementById("kronos-results-meta").textContent =
-    `${result.rows.length} scored from ${selection.eligible_count || "the selected"} eligible ${selection.market || "local"} histories · latest market date ${selection.newest_market_date || "see rows"} · net +${params.profit_pct}% within ${params.days} sessions · ${params.paths} paths each. Raw path scores are not calibrated probabilities.${staleNote}`;
+    `${result.rows.length} scored from ${selection.eligible_count || "the selected"} eligible ${selection.market || "local"} histories · latest market date ${selection.newest_market_date || "see rows"} · net +${params.profit_pct}% within ${params.days} sessions · ${params.paths} paths each. Raw path scores are not calibrated probabilities.${excludedNote}${staleNote}`;
   const download = document.getElementById("kronos-download");
   download.href = result.download_url;
   download.classList.remove("hidden");
