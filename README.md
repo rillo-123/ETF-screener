@@ -36,7 +36,8 @@ pip install -r requirements.txt
 ### Kronos Small (local research model)
 
 Kronos Small is installed separately from the screener's runtime dependencies.
-Open the dashboard with `.\run.ps1`, then select **Kronos Research**. Choose a
+Start the server with `.\run.ps1`, open `http://127.0.0.1:5000` in a browser,
+then select **Kronos Research**. Choose a
 market, how many symbols to scan, minimum daily turnover and price, the net
 profit target, trading sessions, and model paths. Click **Find stocks with
 Kronos**; no ticker entry is needed. The tab selects recent, liquid histories
@@ -113,7 +114,9 @@ The main PowerShell entry surface is the root `run.ps1` frontend. It routes into
 .\workflow_update_plan_progress.ps1
 ```
 
-`.\run.ps1` opens the dashboard by default, `.\run.ps1 -Screener` lands directly on the Screener tab, and `.\run.ps1 -Screener -NoBrowser` keeps the dashboard in the terminal without opening a browser.
+`.\run.ps1` starts the dashboard server at `http://127.0.0.1:5000`; open that
+address in a browser. `.\run.ps1 -Screener` starts the same server and prints a
+link to the Screener tab. The launcher does not open a browser automatically.
 The underlying launcher implementations live under `scripts/`.
 Use `.\update-devtools.ps1` to install or upgrade stable VS Code or VS Code Insiders, refresh the matching CLI extensions, and update `pwsh` when winget can manage it. Add `-ForceUpdate` if you want it to push through updatable packages and prompt for elevation when needed.
 Use `.\workflow_milestone.ps1` for the full test/fix/commit flow, and `.\workflow_update_plan_progress.ps1` when you want to stamp the root `plan.md`, prepend notes into the companion `plan/` files, and add a fresh progress entry together.
