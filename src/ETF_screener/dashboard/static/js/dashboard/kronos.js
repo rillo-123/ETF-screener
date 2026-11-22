@@ -56,6 +56,38 @@ async function loadKronosRuns(preferredRunId = null) {
   }
 }
 
+function kronosTrendGauge(rawReturn) {
+  if (rawReturn === undefined || rawReturn === "" || !Number.isFinite(Number(rawReturn))) {
+    return document.createTextNode("—");
+  }
+  const value = Number(rawReturn);
+  const bounded = Math.max(-50, Math.min(50, value));
+  const gauge = document.createElement("span");
+  gauge.className = "kronos-trend-gauge";
+  const track = document.createElement("span");
+  track.className = "kronos-trend-track";
+  track.setAttribute("role", "meter");
+  track.setAttribute("aria-label", "20-session price return");
+  track.setAttribute("aria-valuemin", "-50");
+  track.setAttribute("aria-valuemax", "50");
+  track.setAttribute("aria-valuenow", String(bounded));
+  track.setAttribute("aria-valuetext", `${value >= 0 ? "+" : ""}${value.toFixed(1)}% over 20 sessions`);
+  track.title = "20-session return; bar scale −50% to +50%";
+  const zero = document.createElement("span");
+  zero.className = "kronos-trend-zero";
+  const fill = document.createElement("span");
+  fill.className = "kronos-trend-fill";
+  fill.style.left = `${bounded >= 0 ? 50 : 50 + bounded}%`;
+  fill.style.width = `${Math.abs(bounded)}%`;
+  fill.style.backgroundColor = value >= 0 ? "#059669" : "#e11d48";
+  const label = document.createElement("span");
+  label.className = "kronos-trend-value";
+  label.textContent = `${value >= 0 ? "+" : ""}${value.toFixed(1)}%`;
+  track.append(zero, fill);
+  gauge.append(track, label);
+  return gauge;
+}
+
 async function showKronosRun(runId) {
   if (!runId) return;
   const result = await kronosJson(`/api/kronos/runs/${encodeURIComponent(runId)}`);
@@ -67,7 +99,7 @@ async function showKronosRun(runId) {
     const cells = [
       row.rank || "", row.ticker || "", row.signal_date || "",
       Number.isFinite(Number(row.raw_score)) ? `${(Number(row.raw_score) * 100).toFixed(1)}% of paths` : "—",
-      row.candidate_return_20d_pct !== undefined && row.candidate_return_20d_pct !== "" ? `${Number(row.candidate_return_20d_pct).toFixed(1)}%` : "—",
+      null,
       row.candidate_volume_ratio !== undefined && row.candidate_volume_ratio !== "" ? `${Number(row.candidate_volume_ratio).toFixed(2)}×` : "—",
       row.candidate_drawdown_pct !== undefined && row.candidate_drawdown_pct !== "" ? `${Number(row.candidate_drawdown_pct).toFixed(1)}%` : "—",
       row.candidate_median_turnover ? Number(row.candidate_median_turnover).toLocaleString() : "—",
@@ -77,7 +109,8 @@ async function showKronosRun(runId) {
     cells.forEach((value, index) => {
       const td = document.createElement("td");
       td.className = `px-3 py-3 ${index >= 3 && index <= 8 ? "text-right font-mono" : ""}`;
-      td.textContent = value;
+      if (index === 4) td.appendChild(kronosTrendGauge(row.candidate_return_20d_pct));
+      else td.textContent = value;
       tr.appendChild(td);
     });
     body.appendChild(tr);

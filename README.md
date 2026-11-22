@@ -48,9 +48,10 @@ Kronos ranks that subset. Relative volume compares the median of the latest
 five sessions with the preceding 55; drawdown is the largest close-to-close
 drop from a prior peak in the latest 20 sessions. The default scan scores 10
 symbols with eight model paths each; larger runs can take several minutes. An
-optional DSLX file
-adds a comparison flag. The tab shows progress, a ranked table, saved runs,
-CSV download, and a stop button. Results are stored in
+optional DSLX file adds a comparison flag. The ranked table has a trend gauge
+for the actual 20-session return on a fixed −50% to +50% scale. Larger moves
+fill the bar; recent drawdown remains a separate column. The tab shows progress,
+saved runs, CSV download, and a stop button. Results are stored in
 `data/kronos/dashboard-runs`. Raw path scores are research output, not
 calibrated probabilities.
 
