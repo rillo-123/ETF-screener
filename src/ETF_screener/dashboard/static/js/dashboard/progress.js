@@ -237,6 +237,19 @@ function startJobProgressPolling(expectedJob, fallbackLabel = "Global", fallback
   navScanProgressPoller = setInterval(poll, 350);
 }
 
+async function resumeActiveMarketRefreshProgress() {
+  try {
+    const response = await fetch("/api/job-progress", { cache: "no-store" });
+    if (!response.ok) return;
+    const snapshot = await response.json();
+    if (snapshot.job === "market-refresh" && snapshot.active) {
+      startJobProgressPolling("market-refresh", "Market Refresh", "Reconnecting...");
+    }
+  } catch (error) {
+    console.warn("Could not resume market refresh progress", error);
+  }
+}
+
 function getNavScanProgressNodes() {
   return {
     panel: document.getElementById("nav-scan-progress"),
@@ -249,6 +262,7 @@ function getNavScanProgressNodes() {
     pagePanel: document.getElementById("page-progress-banner"),
     pageScanProgress: document.getElementById("page-scan-progress"),
     pageBar: document.getElementById("page-progress-bar"),
+    pagePercent: document.getElementById("page-progress-percent"),
     pageText: document.getElementById("page-progress-text"),
     pageLabel: document.getElementById("page-progress-label"),
     pagePhaseBar: document.getElementById("page-phase-progress-bar"),
@@ -273,6 +287,7 @@ function setNavScanProgress(state = {}) {
     pagePhaseProgressPct = 0;
     pagePhaseProgressKey = "";
     if (nodes.pageBar) nodes.pageBar.style.width = "0%";
+    if (nodes.pagePercent) nodes.pagePercent.textContent = "0%";
     if (nodes.pagePhaseBar) nodes.pagePhaseBar.style.width = "0%";
   }
   if (show === true && nodes.pageScanProgress) {
@@ -322,6 +337,7 @@ function setNavScanProgress(state = {}) {
       const pct = Math.max(0, Math.min(100, Number(state.globalPct) || 0));
       pageOverallProgressPct = Math.max(pageOverallProgressPct, pct);
       nodes.pageBar.style.width = `${pageOverallProgressPct}%`;
+      if (nodes.pagePercent) nodes.pagePercent.textContent = `${Math.round(pageOverallProgressPct)}%`;
     }
     nodes.pageBar.classList.toggle(
       "animate-pulse",

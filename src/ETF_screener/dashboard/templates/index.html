@@ -148,6 +148,26 @@
       border: 1px solid rgba(148, 163, 184, 0.24);
     }
 
+    #page-progress-track {
+      position: relative;
+      height: 1.5rem;
+    }
+
+    #page-progress-percent {
+      position: absolute;
+      top: 50%;
+      right: 0.35rem;
+      transform: translateY(-50%);
+      padding: 0.1rem 0.4rem;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.8);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+      line-height: 1rem;
+    }
+
     #page-progress-bar,
     #page-phase-progress-bar,
     #page-background-progress-bar {
@@ -972,6 +992,7 @@
       </div>
       <div id="page-progress-track">
         <div id="page-progress-bar"></div>
+        <span id="page-progress-percent" aria-label="Overall progress">0%</span>
       </div>
       <div id="page-phase-progress">
         <div id="page-phase-progress-meta">

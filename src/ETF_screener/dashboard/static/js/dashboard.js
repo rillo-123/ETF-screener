@@ -87,6 +87,9 @@ const dashboardReadyPromise = (async function initializeDashboard() {
     playbookRiskNode.value = String(getPlaybookRiskPct());
   }
   await loadMarketStatus();
+  if (document.getElementById("page-progress-percent")) {
+    void resumeActiveMarketRefreshProgress();
+  }
   try {
     await loadScreenPresets();
     await loadDslxStrategyList();
