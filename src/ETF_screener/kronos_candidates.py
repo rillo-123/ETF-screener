@@ -38,8 +38,12 @@ def scan_candidates(
     max_stocks: int,
     min_turnover: float,
     min_price: float,
+    min_volume_ratio: float = 1.0,
+    max_drawdown_pct: float = 25.0,
+    min_20d_return_pct: float = 0.0,
+    min_range_pct: float = 2.0,
 ) -> tuple[list[dict], dict]:
-    """Rank only historical, locally cached candles by recent median true range.
+    """Select active, liquid histories within a recent drawdown limit.
 
     This prefilter makes a bounded model run practical. It is a candidate
     selection rule, not a probability estimate or a trading signal.
@@ -83,6 +87,23 @@ def scan_candidates(
             turnover = float(np.median(close[-20:] * volume[-20:]))
             if not np.isfinite(turnover) or turnover < min_turnover:
                 continue
+            baseline_volume = float(np.median(volume[-60:-5]))
+            recent_volume = float(np.median(volume[-5:]))
+            if baseline_volume <= 0 or not np.isfinite(baseline_volume):
+                continue
+            volume_ratio = recent_volume / baseline_volume
+            if not np.isfinite(volume_ratio) or volume_ratio < min_volume_ratio:
+                continue
+            recent_close = close[-20:]
+            peak = np.maximum.accumulate(recent_close)
+            drawdown_pct = float(np.max((peak - recent_close) / peak) * 100)
+            if drawdown_pct > max_drawdown_pct:
+                continue
+            return_20d_pct = float((close[-1] / close[-21] - 1) * 100)
+            if return_20d_pct <= min_20d_return_pct:
+                continue
+            if close[-1] <= float(np.mean(recent_close)):
+                continue
             true_range = np.maximum.reduce(
                 [
                     high[1:] - low[1:],
@@ -91,7 +112,7 @@ def scan_candidates(
                 ]
             )
             atr_pct = float(np.median(true_range[-20:] / close[-20:]) * 100)
-            if not np.isfinite(atr_pct) or atr_pct <= 0:
+            if not np.isfinite(atr_pct) or atr_pct < min_range_pct:
                 continue
             candidates.append(
                 {
@@ -99,6 +120,9 @@ def scan_candidates(
                     "latest_date": str(pd.Timestamp(frame.Date.iloc[-1]).date()),
                     "atr_pct": round(atr_pct, 4),
                     "median_turnover": round(turnover, 2),
+                    "volume_ratio": round(volume_ratio, 4),
+                    "drawdown_pct": round(drawdown_pct, 4),
+                    "return_20d_pct": round(return_20d_pct, 4),
                 }
             )
         except (OSError, ValueError, KeyError, TypeError):
@@ -111,7 +135,7 @@ def scan_candidates(
     recent_cutoff = str((pd.Timestamp(newest) - pd.Timedelta(days=7)).date())
     fresh = [row for row in candidates if row["latest_date"] >= recent_cutoff]
     fresh.sort(
-        key=lambda row: (-row["atr_pct"], -row["median_turnover"], row["ticker"])
+        key=lambda row: (-row["volume_ratio"], -row["median_turnover"], row["ticker"])
     )
     selected = fresh[:max_stocks]
     return selected, {
@@ -121,7 +145,11 @@ def scan_candidates(
         "eligible_count": len(fresh),
         "selected_count": len(selected),
         "newest_market_date": newest,
-        "selection": f"Highest median 20-session true range percentage among liquid histories with at least {lookback} bars and a recent date",
+        "selection": f"Highest recent volume relative to baseline among liquid, fresh histories with at least {lookback} bars, 20-session return above {min_20d_return_pct}%, close above its 20-session average, median daily range at least {min_range_pct}%, and drawdown at or below {max_drawdown_pct}%",
         "min_turnover": min_turnover,
         "min_price": min_price,
+        "min_volume_ratio": min_volume_ratio,
+        "max_drawdown_pct": max_drawdown_pct,
+        "min_20d_return_pct": min_20d_return_pct,
+        "min_range_pct": min_range_pct,
     }

@@ -37,13 +37,18 @@ pip install -r requirements.txt
 
 Kronos Small is installed separately from the screener's runtime dependencies.
 Start the server with `.\run.ps1`, open `http://127.0.0.1:5000` in a browser,
-then select **Kronos Research**. Choose a
-market, how many symbols to scan, minimum daily turnover and price, the net
-profit target, trading sessions, and model paths. Click **Find stocks with
-Kronos**; no ticker entry is needed. The tab selects recent, liquid histories
-from the local market catalogue by their median daily range over 20 sessions,
-then Kronos ranks that subset. The default scan scores 10 symbols with eight
-model paths each; larger runs can take several minutes. An optional DSLX file
+then select **Kronos Research**. Choose a market, scan size, minimum daily
+turnover and price, minimum recent volume relative to its baseline, minimum
+20-session return, minimum daily range, maximum 20-session drawdown, net profit
+target, trading sessions, and model paths. Click
+**Find stocks with Kronos**; no ticker entry is needed. The tab selects recent,
+liquid histories with active volume and daily movement, positive 20-session
+returns, a close above the 20-session average, and bounded recent drawdown.
+Kronos ranks that subset. Relative volume compares the median of the latest
+five sessions with the preceding 55; drawdown is the largest close-to-close
+drop from a prior peak in the latest 20 sessions. The default scan scores 10
+symbols with eight model paths each; larger runs can take several minutes. An
+optional DSLX file
 adds a comparison flag. The tab shows progress, a ranked table, saved runs,
 CSV download, and a stop button. Results are stored in
 `data/kronos/dashboard-runs`. Raw path scores are research output, not

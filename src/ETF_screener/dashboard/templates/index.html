@@ -1237,7 +1237,7 @@ matches.show()</textarea>
       <div>
         <div class="text-xs font-bold uppercase tracking-[0.2em] text-cyan-700">Local model lab</div>
         <h2 class="mt-1 text-2xl font-bold text-slate-900">Kronos Research</h2>
-        <p class="mt-1 max-w-3xl text-sm text-slate-600">The tab selects liquid, recent local histories with the highest median daily range over 20 sessions. Kronos then ranks those symbols against your target. Set the market and scan size below; no ticker list is needed. Scores are fractions of generated model paths, not calibrated probabilities. Future market holidays are currently approximated as weekdays.</p>
+        <p class="mt-1 max-w-3xl text-sm text-slate-600">Select active stocks in positive trends with the volume, turnover, return, range, and drawdown controls below. Candidates must close above their 20-session average. Kronos ranks the filtered symbols against your target; no ticker list is needed. Scores are fractions of generated model paths, not calibrated probabilities. Future market holidays are currently approximated as weekdays.</p>
       </div>
       <section class="rounded-2xl border border-cyan-100 bg-white p-5 shadow-sm">
         <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8">
@@ -1252,6 +1252,18 @@ matches.show()</textarea>
           </label>
           <label class="text-xs font-bold text-slate-700">Min price
             <input id="kronos-min-price" type="number" min="0.01" step="0.1" value="5" class="mt-1 w-full rounded-lg border border-slate-300 p-2 text-sm">
+          </label>
+          <label class="text-xs font-bold text-slate-700">Min volume vs normal
+            <input id="kronos-volume-ratio" type="number" min="0" max="10" step="0.1" value="1" title="Median volume over the latest five sessions divided by the median over the preceding 55 sessions" class="mt-1 w-full rounded-lg border border-slate-300 p-2 text-sm">
+          </label>
+          <label class="text-xs font-bold text-slate-700">Max 20-day drawdown (%)
+            <input id="kronos-drawdown" type="number" min="0" max="100" step="1" value="25" title="Largest close-to-close fall from a prior peak over the latest 20 sessions" class="mt-1 w-full rounded-lg border border-slate-300 p-2 text-sm">
+          </label>
+          <label class="text-xs font-bold text-slate-700">Min 20-day return (%)
+            <input id="kronos-return" type="number" min="0" max="100" step="1" value="0" title="Latest close must exceed this return over 20 sessions and be above its 20-session average" class="mt-1 w-full rounded-lg border border-slate-300 p-2 text-sm">
+          </label>
+          <label class="text-xs font-bold text-slate-700">Min daily range (%)
+            <input id="kronos-range" type="number" min="0" max="100" step="0.5" value="2" title="Minimum median true range as a percentage of close over the latest 20 sessions" class="mt-1 w-full rounded-lg border border-slate-300 p-2 text-sm">
           </label>
           <label class="text-xs font-bold text-slate-700">Profit target (%)
             <input id="kronos-profit" type="number" min="0.1" max="100" step="0.1" value="25" class="mt-1 w-full rounded-lg border border-slate-300 p-2 text-sm">
@@ -1278,7 +1290,7 @@ matches.show()</textarea>
           <div class="flex items-center gap-2"><select id="kronos-runs" aria-label="Saved Kronos runs" class="rounded-lg border border-slate-300 bg-white p-2 text-sm"><option value="">No runs yet</option></select><a id="kronos-download" class="hidden rounded-lg border border-cyan-300 px-3 py-2 text-sm font-bold text-cyan-800" href="#">Download CSV</a></div>
         </div>
         <div id="kronos-results-meta" class="px-5 pt-4 text-xs text-slate-600">Run a score to see a ranked research watchlist.</div>
-        <div class="overflow-x-auto p-5"><table class="min-w-full text-sm"><thead class="bg-cyan-50 text-xs uppercase text-cyan-900"><tr><th class="px-3 py-2 text-left">Rank</th><th class="px-3 py-2 text-left">Stock</th><th class="px-3 py-2 text-left">Signal date</th><th class="px-3 py-2 text-right">Raw path score</th><th class="px-3 py-2 text-right">Recent range</th><th class="px-3 py-2 text-right">Median turnover</th><th class="px-3 py-2 text-left">DSLX match</th></tr></thead><tbody id="kronos-results-body" class="divide-y divide-slate-100"></tbody></table></div>
+        <div class="overflow-x-auto p-5"><table class="min-w-full text-sm"><thead class="bg-cyan-50 text-xs uppercase text-cyan-900"><tr><th class="px-3 py-2 text-left">Rank</th><th class="px-3 py-2 text-left">Symbol</th><th class="px-3 py-2 text-left">Signal date</th><th class="px-3 py-2 text-right">Raw path score</th><th class="px-3 py-2 text-right">20-day return</th><th class="px-3 py-2 text-right">Volume vs normal</th><th class="px-3 py-2 text-right">20-day drawdown</th><th class="px-3 py-2 text-right">Median turnover</th><th class="px-3 py-2 text-right">Recent range</th><th class="px-3 py-2 text-left">DSLX match</th></tr></thead><tbody id="kronos-results-body" class="divide-y divide-slate-100"></tbody></table></div>
       </section>
     </div>
   </div>

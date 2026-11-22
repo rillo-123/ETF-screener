@@ -36,6 +36,10 @@ class KronosRequest(BaseModel):
     max_stocks: int = Field(ge=1, le=500)
     min_turnover: float = Field(ge=0, le=10_000_000_000)
     min_price: float = Field(gt=0, le=1_000_000)
+    min_volume_ratio: float = Field(ge=0, le=10)
+    max_drawdown_pct: float = Field(ge=0, le=100)
+    min_20d_return_pct: float = Field(ge=0, le=100)
+    min_range_pct: float = Field(ge=0, le=100)
     profit_pct: float = Field(gt=0, le=100)
     days: int = Field(ge=1, le=60)
     paths: int = Field(ge=1, le=32)
@@ -138,6 +142,14 @@ def start_kronos_run(payload: KronosRequest) -> dict:
             str(payload.min_turnover),
             "--min-price",
             str(payload.min_price),
+            "--min-volume-ratio",
+            str(payload.min_volume_ratio),
+            "--max-drawdown-pct",
+            str(payload.max_drawdown_pct),
+            "--min-20d-return-pct",
+            str(payload.min_20d_return_pct),
+            "--min-range-pct",
+            str(payload.min_range_pct),
             "--profit-pct",
             str(payload.profit_pct),
             "--days",

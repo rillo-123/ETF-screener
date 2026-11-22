@@ -67,13 +67,16 @@ async function showKronosRun(runId) {
     const cells = [
       row.rank || "", row.ticker || "", row.signal_date || "",
       Number.isFinite(Number(row.raw_score)) ? `${(Number(row.raw_score) * 100).toFixed(1)}% of paths` : "—",
-      row.candidate_atr_pct ? `${Number(row.candidate_atr_pct).toFixed(2)}%` : "—",
+      row.candidate_return_20d_pct !== undefined && row.candidate_return_20d_pct !== "" ? `${Number(row.candidate_return_20d_pct).toFixed(1)}%` : "—",
+      row.candidate_volume_ratio !== undefined && row.candidate_volume_ratio !== "" ? `${Number(row.candidate_volume_ratio).toFixed(2)}×` : "—",
+      row.candidate_drawdown_pct !== undefined && row.candidate_drawdown_pct !== "" ? `${Number(row.candidate_drawdown_pct).toFixed(1)}%` : "—",
       row.candidate_median_turnover ? Number(row.candidate_median_turnover).toLocaleString() : "—",
+      row.candidate_atr_pct ? `${Number(row.candidate_atr_pct).toFixed(2)}%` : "—",
       row.dslx_match === "True" ? "Yes" : (row.dslx_match === "False" ? "No" : "—"),
     ];
     cells.forEach((value, index) => {
       const td = document.createElement("td");
-      td.className = `px-3 py-3 ${index >= 3 && index <= 5 ? "text-right font-mono" : ""}`;
+      td.className = `px-3 py-3 ${index >= 3 && index <= 8 ? "text-right font-mono" : ""}`;
       td.textContent = value;
       tr.appendChild(td);
     });
@@ -148,13 +151,17 @@ async function runKronosResearch() {
     max_stocks: Number(document.getElementById("kronos-max-stocks").value),
     min_turnover: Number(document.getElementById("kronos-min-turnover").value),
     min_price: Number(document.getElementById("kronos-min-price").value),
+    min_volume_ratio: Number(document.getElementById("kronos-volume-ratio").value),
+    max_drawdown_pct: Number(document.getElementById("kronos-drawdown").value),
+    min_20d_return_pct: Number(document.getElementById("kronos-return").value),
+    min_range_pct: Number(document.getElementById("kronos-range").value),
     profit_pct: Number(document.getElementById("kronos-profit").value),
     days: Number(document.getElementById("kronos-days").value),
     paths: Number(document.getElementById("kronos-paths").value),
     dslx_file: document.getElementById("kronos-dslx").value || null,
   };
-  if (!payload.max_stocks || payload.min_turnover < 0 || !payload.min_price || !payload.profit_pct || !payload.days || !payload.paths) {
-    setKronosStatus("Enter positive scan size, target, session, and path values.", true);
+  if (!payload.max_stocks || payload.min_turnover < 0 || !payload.min_price || payload.min_volume_ratio < 0 || payload.max_drawdown_pct < 0 || payload.min_20d_return_pct < 0 || payload.min_range_pct < 0 || !payload.profit_pct || !payload.days || !payload.paths) {
+    setKronosStatus("Check the scan, activity, risk, target, and path values.", true);
     return;
   }
   const button = document.getElementById("kronos-run");

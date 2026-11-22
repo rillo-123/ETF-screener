@@ -16,6 +16,10 @@ def test_kronos_rejects_invalid_parameters():
         "max_stocks": 3,
         "min_turnover": 1_000_000,
         "min_price": 5,
+        "min_volume_ratio": 1,
+        "max_drawdown_pct": 25,
+        "min_20d_return_pct": 0,
+        "min_range_pct": 2,
         "profit_pct": 25,
         "days": 30,
         "paths": 16,
@@ -32,6 +36,30 @@ def test_kronos_rejects_invalid_parameters():
     )
     assert (
         client.post("/api/kronos/run", json={**payload, "min_price": 0}).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/kronos/run", json={**payload, "min_volume_ratio": -1}
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/kronos/run", json={**payload, "max_drawdown_pct": 101}
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/kronos/run", json={**payload, "min_20d_return_pct": -1}
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/kronos/run", json={**payload, "min_range_pct": -1}
+        ).status_code
         == 422
     )
     assert (
@@ -71,6 +99,10 @@ def test_kronos_starts_one_bounded_job(monkeypatch, tmp_path):
         "max_stocks": 3,
         "min_turnover": 1_000_000,
         "min_price": 5,
+        "min_volume_ratio": 1,
+        "max_drawdown_pct": 25,
+        "min_20d_return_pct": 0,
+        "min_range_pct": 2,
         "profit_pct": 25,
         "days": 30,
         "paths": 16,
@@ -81,6 +113,10 @@ def test_kronos_starts_one_bounded_job(monkeypatch, tmp_path):
     command = commands[0][0]
     assert command[2:5] == ["score", "--universe", "nasdaq"]
     assert "--max-stocks" in command and "--min-turnover" in command
+    assert command[command.index("--min-volume-ratio") + 1] == "1.0"
+    assert command[command.index("--max-drawdown-pct") + 1] == "25.0"
+    assert command[command.index("--min-20d-return-pct") + 1] == "0.0"
+    assert command[command.index("--min-range-pct") + 1] == "2.0"
     assert "--dslx" in command and "--prices" in command
     assert client.get("/api/kronos/status").json()["active"] is True
     assert client.post("/api/kronos/run", json=payload).status_code == 409

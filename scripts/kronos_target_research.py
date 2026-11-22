@@ -256,6 +256,10 @@ def main() -> None:
     parser.add_argument("--max-stocks", type=int, default=100)
     parser.add_argument("--min-turnover", type=float, default=1_000_000.0)
     parser.add_argument("--min-price", type=float, default=5.0)
+    parser.add_argument("--min-volume-ratio", type=float, default=1.0)
+    parser.add_argument("--max-drawdown-pct", type=float, default=25.0)
+    parser.add_argument("--min-20d-return-pct", type=float, default=0.0)
+    parser.add_argument("--min-range-pct", type=float, default=2.0)
     parser.add_argument("--start", default="2025-01-01")
     parser.add_argument("--end", default=str(pd.Timestamp.today().date()))
     parser.add_argument("--profit-pct", type=float, default=25.0)
@@ -278,6 +282,12 @@ def main() -> None:
         parser.error(
             "max-stocks must be 1–500; min-turnover and min-price must be valid"
         )
+    if not 0 <= args.min_volume_ratio <= 10 or not 0 <= args.max_drawdown_pct <= 100:
+        parser.error("min-volume-ratio must be 0–10 and max-drawdown-pct 0–100")
+    if not 0 <= args.min_20d_return_pct <= 100:
+        parser.error("min-20d-return-pct must be 0–100")
+    if not 0 <= args.min_range_pct <= 100:
+        parser.error("min-range-pct must be 0–100")
     if not 2 <= args.lookback <= 512:
         parser.error("lookback must be between 2 and 512")
     if args.output.exists():
@@ -328,6 +338,10 @@ def main() -> None:
                 max_stocks=args.max_stocks,
                 min_turnover=args.min_turnover,
                 min_price=args.min_price,
+                min_volume_ratio=args.min_volume_ratio,
+                max_drawdown_pct=args.max_drawdown_pct,
+                min_20d_return_pct=args.min_20d_return_pct,
+                min_range_pct=args.min_range_pct,
             )
             args.tickers = [candidate["ticker"] for candidate in candidates]
             candidate_details = {
@@ -379,6 +393,15 @@ def main() -> None:
                     row["candidate_median_turnover"] = candidate_details[
                         ticker.upper()
                     ]["median_turnover"]
+                    row["candidate_volume_ratio"] = candidate_details[ticker.upper()][
+                        "volume_ratio"
+                    ]
+                    row["candidate_drawdown_pct"] = candidate_details[ticker.upper()][
+                        "drawdown_pct"
+                    ]
+                    row["candidate_return_20d_pct"] = candidate_details[ticker.upper()][
+                        "return_20d_pct"
+                    ]
                 rows.append(row)
                 print(
                     f"{row['ticker']} {row['signal_date']}: {row['raw_score']:.3f}",

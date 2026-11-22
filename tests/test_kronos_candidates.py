@@ -17,29 +17,36 @@ def test_scan_candidates_filters_and_ranks_local_histories(tmp_path):
             {
                 "AAA": {"status": "active", "asset_class": "SHARES"},
                 "BBB": {"status": "active", "asset_class": "SHARES"},
+                "RISK": {"status": "active", "asset_class": "SHARES"},
+                "FALL": {"status": "active", "asset_class": "SHARES"},
+                "QUIET": {"status": "active", "asset_class": "SHARES"},
                 "OLD": {"status": "active", "asset_class": "SHARES"},
                 "ETF": {"status": "active", "asset_class": "SHARES", "is_etf": True},
             }
         )
     )
 
-    def save(symbol, end, spread):
-        dates = pd.bdate_range(end=end, periods=40)
+    def save(symbol, end, spread, recent_volume=100_000, final_close=20.0):
+        dates = pd.bdate_range(end=end, periods=60)
+        close = [18.0 + index * 2 / 59 for index in range(59)] + [final_close]
         pd.DataFrame(
             {
                 "Date": dates,
-                "Open": 20.0,
-                "High": 20.0 + spread,
-                "Low": 20.0 - spread,
-                "Close": 20.0,
-                "Volume": 100_000,
+                "Open": close,
+                "High": [value + spread for value in close],
+                "Low": [value - spread for value in close],
+                "Close": close,
+                "Volume": [100_000] * 55 + [recent_volume] * 5,
             }
         ).to_parquet(prices / f"{symbol.lower()}_data.parquet")
 
-    save("AAA", "2026-11-20", 2.0)
-    save("BBB", "2026-11-20", 1.0)
-    save("OLD", "2026-10-30", 4.0)
-    save("ETF", "2026-11-20", 5.0)
+    save("AAA", "2026-11-20", 2.0, recent_volume=200_000)
+    save("BBB", "2026-11-20", 5.0, recent_volume=120_000)
+    save("RISK", "2026-11-20", 4.0, recent_volume=300_000, final_close=10.0)
+    save("FALL", "2026-11-20", 2.0, recent_volume=400_000, final_close=18.0)
+    save("QUIET", "2026-11-20", 0.1, recent_volume=500_000)
+    save("OLD", "2026-10-30", 4.0, recent_volume=400_000)
+    save("ETF", "2026-11-20", 5.0, recent_volume=500_000)
     selected, summary = scan_candidates(
         "nasdaq",
         prices,
@@ -48,8 +55,15 @@ def test_scan_candidates_filters_and_ranks_local_histories(tmp_path):
         max_stocks=1,
         min_turnover=1_000_000,
         min_price=5,
+        min_volume_ratio=1,
+        max_drawdown_pct=25,
+        min_20d_return_pct=0,
+        min_range_pct=2,
     )
     assert [row["ticker"] for row in selected] == ["AAA"]
+    assert selected[0]["volume_ratio"] == 2.0
+    assert selected[0]["return_20d_pct"] > 0
+    assert selected[0]["drawdown_pct"] < 25
     assert summary["eligible_count"] == 2
     assert summary["selected_count"] == 1
     assert "30 bars" in summary["selection"]
