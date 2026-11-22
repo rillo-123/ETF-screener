@@ -30,6 +30,7 @@ from fastapi.templating import Jinja2Templates
 
 from ETF_screener.cache_policy import cache_is_fresh, trim_cache
 from ETF_screener.dashboard.assets import dashboard_script_urls
+from ETF_screener.dashboard.kronos_routes import router as kronos_router
 from ETF_screener.database import ETFDatabase
 from ETF_screener.dslx import (
     DSLXError,
@@ -116,6 +117,7 @@ except ModuleNotFoundError as exc:
 InteractivePlotter: Any | None = _InteractivePlotter
 
 app = FastAPI(title="ETF Discovery Lab API")
+app.include_router(kronos_router)
 
 # Initialise logging as early as possible so that all subsequent imports and
 # uvicorn log records are captured in the timestamped debug file.

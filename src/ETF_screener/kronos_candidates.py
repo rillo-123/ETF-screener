@@ -1,0 +1,127 @@
+"""Choose a liquid, recent local universe for exploratory Kronos scoring."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+
+import numpy as np
+import pandas as pd
+
+CATALOGUES = {
+    "nasdaq": "nasdaq.json",
+    "sweden": "sweden.json",
+    "xetra": "xetra.json",
+}
+EXCLUDED_SECURITY = re.compile(r"\b(rights?|warrants?|units?|preferred)\b", re.I)
+TICKER_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{0,14}$")
+
+
+def _eligible_catalogue_entry(market: str, item: dict) -> bool:
+    if str(item.get("status", "active")).lower() != "active":
+        return False
+    if market == "nasdaq":
+        if item.get("is_etf") or item.get("asset_class") != "SHARES":
+            return False
+        if EXCLUDED_SECURITY.search(str(item.get("security_name", ""))):
+            return False
+    return True
+
+
+def scan_candidates(
+    market: str,
+    prices: Path,
+    config_dir: Path,
+    *,
+    lookback: int,
+    max_stocks: int,
+    min_turnover: float,
+    min_price: float,
+) -> tuple[list[dict], dict]:
+    """Rank only historical, locally cached candles by recent median true range.
+
+    This prefilter makes a bounded model run practical. It is a candidate
+    selection rule, not a probability estimate or a trading signal.
+    """
+    if market not in CATALOGUES:
+        raise ValueError(f"Unknown market: {market}")
+    catalogue = json.loads(
+        (config_dir / CATALOGUES[market]).read_text(encoding="utf-8")
+    )
+    candidates = []
+    local_count = 0
+    for ticker, item in catalogue.items():
+        symbol = str(ticker).upper()
+        if not TICKER_RE.fullmatch(symbol) or not _eligible_catalogue_entry(
+            market, item
+        ):
+            continue
+        path = prices / f"{symbol.lower()}_data.parquet"
+        if not path.is_file():
+            continue
+        local_count += 1
+        try:
+            frame = pd.read_parquet(
+                path, columns=["Date", "Open", "High", "Low", "Close", "Volume"]
+            )
+            frame = frame.dropna(subset=["Date", "Open", "High", "Low", "Close"])
+            frame = frame.sort_values("Date").drop_duplicates("Date", keep="last")
+            if len(frame) < lookback:
+                continue
+            recent = frame.tail(61)
+            close = recent.Close.to_numpy(dtype=float)
+            high = recent.High.to_numpy(dtype=float)
+            low = recent.Low.to_numpy(dtype=float)
+            volume = recent.Volume.fillna(0).to_numpy(dtype=float)
+            if (
+                np.any(close <= 0)
+                or not np.all(np.isfinite(close))
+                or close[-1] < min_price
+            ):
+                continue
+            turnover = float(np.median(close[-20:] * volume[-20:]))
+            if not np.isfinite(turnover) or turnover < min_turnover:
+                continue
+            true_range = np.maximum.reduce(
+                [
+                    high[1:] - low[1:],
+                    np.abs(high[1:] - close[:-1]),
+                    np.abs(low[1:] - close[:-1]),
+                ]
+            )
+            atr_pct = float(np.median(true_range[-20:] / close[-20:]) * 100)
+            if not np.isfinite(atr_pct) or atr_pct <= 0:
+                continue
+            candidates.append(
+                {
+                    "ticker": symbol,
+                    "latest_date": str(pd.Timestamp(frame.Date.iloc[-1]).date()),
+                    "atr_pct": round(atr_pct, 4),
+                    "median_turnover": round(turnover, 2),
+                }
+            )
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    if not candidates:
+        raise ValueError(
+            f"No local {market} histories passed the data and liquidity checks"
+        )
+    newest = max(row["latest_date"] for row in candidates)
+    recent_cutoff = str((pd.Timestamp(newest) - pd.Timedelta(days=7)).date())
+    fresh = [row for row in candidates if row["latest_date"] >= recent_cutoff]
+    fresh.sort(
+        key=lambda row: (-row["atr_pct"], -row["median_turnover"], row["ticker"])
+    )
+    selected = fresh[:max_stocks]
+    return selected, {
+        "market": market,
+        "catalogue_count": len(catalogue),
+        "local_histories": local_count,
+        "eligible_count": len(fresh),
+        "selected_count": len(selected),
+        "newest_market_date": newest,
+        "selection": f"Highest median 20-session true range percentage among liquid histories with at least {lookback} bars and a recent date",
+        "min_turnover": min_turnover,
+        "min_price": min_price,
+    }

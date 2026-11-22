@@ -208,7 +208,7 @@ const BACKTEST_BEHAVIOR_AXIS_DEFAULTS = [
   { key: "payoff_efficiency", label: "Profit Factor", max: 10 },
   { key: "drawdown_control", label: "Drawdown Control", max: 10 },
 ];
-const DASHBOARD_TABS = ["screener", "editor", "backtest", "playbook"];
+const DASHBOARD_TABS = ["screener", "editor", "backtest", "kronos", "playbook"];
 
 let currentTicker = "";
 let currentStrategy = "";

@@ -10,6 +10,9 @@
   <!-- Add simple Tailwind for styling -->
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
+    /* Keep tab visibility functional while the utility CSS CDN loads. */
+    .hidden { display: none !important; }
+
     .ticker-card:hover {
       transform: scale(1.02);
       transition: 0.1s;
@@ -1017,13 +1020,15 @@
   </script>
 
   <!-- Tab Bar -->
-  <div id="dashboard-tabs" class="flex space-x-3 bg-slate-800 px-6 pt-3 pb-2 border-b border-slate-700">
+  <div id="dashboard-tabs" class="flex space-x-3 overflow-x-auto bg-slate-800 px-6 pt-3 pb-2 border-b border-slate-700">
     <button id="tab-btn-screener" class="tab-btn active bg-rose-600 text-white font-bold py-2.5 px-5 rounded-lg border border-rose-400/50 shadow-sm"
       onclick="showTab('screener')">Screener</button>
     <button id="tab-btn-editor" class="tab-btn bg-indigo-700 text-white font-bold py-2.5 px-5 rounded-lg border border-indigo-400/40 shadow-sm"
       onclick="showTab('editor')">DSLX Editor</button>
     <button id="tab-btn-backtest" class="tab-btn bg-emerald-700 text-white font-bold py-2.5 px-5 rounded-lg border border-emerald-400/40 shadow-sm"
       onclick="showTab('backtest')">Backtester</button>
+    <button id="tab-btn-kronos" class="tab-btn shrink-0 bg-cyan-700 text-white font-bold py-2.5 px-5 rounded-lg border border-cyan-400/40 shadow-sm"
+      onclick="showTab('kronos')">Kronos Research</button>
     <button id="tab-btn-playbook" class="tab-btn bg-violet-700 text-white font-bold py-2.5 px-5 rounded-lg border border-violet-400/40 shadow-sm"
       onclick="showTab('playbook')">Graph Playground</button>
   </div>
@@ -1225,6 +1230,56 @@ matches.show()</textarea>
         <div id="backtest-behavior-panel" class="hidden"><div id="backtest-behavior-chart" class="h-[360px] w-full"></div></div>
         <table class="min-w-full text-sm"><tbody id="backtest-table-body" class="divide-y divide-slate-100"></tbody></table>
       </div>
+    </div>
+  </div>
+  <div id="tab-kronos" class="hidden">
+    <div class="mx-auto max-w-[1500px] space-y-5 p-6">
+      <div>
+        <div class="text-xs font-bold uppercase tracking-[0.2em] text-cyan-700">Local model lab</div>
+        <h2 class="mt-1 text-2xl font-bold text-slate-900">Kronos Research</h2>
+        <p class="mt-1 max-w-3xl text-sm text-slate-600">The tab selects liquid, recent local histories with the highest median daily range over 20 sessions. Kronos then ranks those symbols against your target. Set the market and scan size below; no ticker list is needed. Scores are fractions of generated model paths, not calibrated probabilities. Future market holidays are currently approximated as weekdays.</p>
+      </div>
+      <section class="rounded-2xl border border-cyan-100 bg-white p-5 shadow-sm">
+        <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8">
+          <label class="text-xs font-bold text-slate-700">Market
+            <select id="kronos-market" class="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 text-sm"><option value="nasdaq">Nasdaq stocks</option><option value="sweden">Sweden stocks</option><option value="xetra">Xetra ETFs</option></select>
+          </label>
+          <label class="text-xs font-bold text-slate-700">Stocks to scan
+            <input id="kronos-max-stocks" type="number" min="1" max="500" step="1" value="10" class="mt-1 w-full rounded-lg border border-slate-300 p-2 text-sm">
+          </label>
+          <label class="text-xs font-bold text-slate-700">Min daily turnover (market currency)
+            <input id="kronos-min-turnover" type="number" min="0" step="100000" value="1000000" class="mt-1 w-full rounded-lg border border-slate-300 p-2 text-sm">
+          </label>
+          <label class="text-xs font-bold text-slate-700">Min price
+            <input id="kronos-min-price" type="number" min="0.01" step="0.1" value="5" class="mt-1 w-full rounded-lg border border-slate-300 p-2 text-sm">
+          </label>
+          <label class="text-xs font-bold text-slate-700">Profit target (%)
+            <input id="kronos-profit" type="number" min="0.1" max="100" step="0.1" value="25" class="mt-1 w-full rounded-lg border border-slate-300 p-2 text-sm">
+          </label>
+          <label class="text-xs font-bold text-slate-700">Trading sessions
+            <input id="kronos-days" type="number" min="1" max="60" step="1" value="30" class="mt-1 w-full rounded-lg border border-slate-300 p-2 text-sm">
+          </label>
+          <label class="text-xs font-bold text-slate-700">Model paths
+            <input id="kronos-paths" type="number" min="1" max="32" step="1" value="8" class="mt-1 w-full rounded-lg border border-slate-300 p-2 text-sm">
+          </label>
+          <label class="text-xs font-bold text-slate-700">DSLX comparison
+            <select id="kronos-dslx" class="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 text-sm"><option value="">None</option></select>
+          </label>
+        </div>
+        <div class="mt-4 flex flex-wrap items-center gap-3">
+          <button id="kronos-run" type="button" onclick="runKronosResearch()" class="rounded-lg bg-cyan-700 px-5 py-2.5 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">Find stocks with Kronos</button>
+          <button id="kronos-cancel" type="button" onclick="cancelKronosResearch()" class="hidden rounded-lg border border-rose-300 px-4 py-2.5 text-sm font-bold text-rose-700">Stop run</button>
+          <span id="kronos-status" role="status" aria-live="polite" class="text-sm text-slate-600">Ready. Model scoring can take several minutes.</span>
+        </div>
+      </section>
+      <section class="rounded-2xl border border-slate-200 bg-white shadow-sm">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
+          <div><h3 class="font-bold text-slate-900">Saved results</h3><p class="text-xs text-slate-500">The latest result remains available after a page reload.</p></div>
+          <div class="flex items-center gap-2"><select id="kronos-runs" aria-label="Saved Kronos runs" class="rounded-lg border border-slate-300 bg-white p-2 text-sm"><option value="">No runs yet</option></select><a id="kronos-download" class="hidden rounded-lg border border-cyan-300 px-3 py-2 text-sm font-bold text-cyan-800" href="#">Download CSV</a></div>
+        </div>
+        <div id="kronos-results-meta" class="px-5 pt-4 text-xs text-slate-600">Run a score to see a ranked research watchlist.</div>
+        <div class="overflow-x-auto p-5"><table class="min-w-full text-sm"><thead class="bg-cyan-50 text-xs uppercase text-cyan-900"><tr><th class="px-3 py-2 text-left">Rank</th><th class="px-3 py-2 text-left">Stock</th><th class="px-3 py-2 text-left">Signal date</th><th class="px-3 py-2 text-right">Raw path score</th><th class="px-3 py-2 text-right">Recent range</th><th class="px-3 py-2 text-right">Median turnover</th><th class="px-3 py-2 text-left">DSLX match</th></tr></thead><tbody id="kronos-results-body" class="divide-y divide-slate-100"></tbody></table></div>
+      </section>
     </div>
   </div>
   <div id="tab-playbook" class="hidden">

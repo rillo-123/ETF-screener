@@ -113,6 +113,8 @@ Object.assign(window, {
   handleBacktestStrategyChooserChange,
   loadBacktestMetrics,
   loadPlaybook,
+  runKronosResearch,
+  cancelKronosResearch,
   mergeBacktestScatterRows,
   prepareBacktestLiveResults,
   renderBacktestScatter,

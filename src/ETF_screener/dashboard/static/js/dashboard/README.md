@@ -20,6 +20,7 @@ There is no JavaScript build step: edit a file and reload the dashboard.
 | Progress bars and streamed job events | `progress.js` |
 | Playbook table and requests | `playbook.js` |
 | Sliding-window research mode, result preview, CSV download and pattern explorer | `research.js` |
+| Kronos Research job controls, progress, saved scores and CSV download | `kronos.js` |
 | Backtest selection and evaluation requests | `backtest-run.js` |
 | Backtest row data, sorting, summary cards and table | `backtest-results.js` |
 | Backtest scatter and radar charts | `backtest-charts.js` |

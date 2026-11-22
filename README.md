@@ -33,6 +33,68 @@ pip install -r requirements.txt
 
 `requirements.txt` and `pyproject.toml` are kept in sync for runtime dependencies.
 
+### Kronos Small (local research model)
+
+Kronos Small is installed separately from the screener's runtime dependencies.
+Open the dashboard with `.\run.ps1`, then select **Kronos Research**. Choose a
+market, how many symbols to scan, minimum daily turnover and price, the net
+profit target, trading sessions, and model paths. Click **Find stocks with
+Kronos**; no ticker entry is needed. The tab selects recent, liquid histories
+from the local market catalogue by their median daily range over 20 sessions,
+then Kronos ranks that subset. The default scan scores 10 symbols with eight
+model paths each; larger runs can take several minutes. An optional DSLX file
+adds a comparison flag. The tab shows progress, a ranked table, saved runs,
+CSV download, and a stop button. Results are stored in
+`data/kronos/dashboard-runs`. Raw path scores are research output, not
+calibrated probabilities.
+
+The official source is in `data/kronos/source`, and the model and matching
+tokenizer are in `data/kronos/models`. These downloaded files are ignored by Git.
+The project `.venv` has CUDA PyTorch, `einops`, `huggingface_hub`, and
+`safetensors` installed for this model. The research CLI selects the NVIDIA GPU
+when available and accepts `--device cpu` for a CPU run.
+
+To load the local weights in PowerShell:
+
+```powershell
+$env:PYTHONPATH = (Join-Path (Get-Location) 'data\kronos\source')
+@'
+from model import Kronos, KronosTokenizer, KronosPredictor
+tokenizer = KronosTokenizer.from_pretrained('data/kronos/models/Kronos-Tokenizer-base')
+model = Kronos.from_pretrained('data/kronos/models/Kronos-small')
+predictor = KronosPredictor(model, tokenizer, max_context=512)
+print('Kronos Small ready')
+'@ | .\.venv\Scripts\python.exe -
+```
+
+This setup only loads the model; the research tab runs it separately from
+the live screening rules.
+
+To score local stock histories and compare against DSLX, run the research CLI:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\kronos_target_research.py backtest `
+  --tickers AAPL MSFT NVDA --start 2025-01-01 --end 2026-08-31 `
+  --profit-pct 25 --days 30 --paths 16 --step 30 `
+  --dslx strategies\dslx\simple_green.dslx `
+  --output data\kronos\research-001
+```
+
+Each output directory contains `observations.csv` and `summary.json`. The CLI
+uses only candles available on each signal date, enters at the next actual open,
+and counts a net target touch within the following trading sessions. It reserves
+the later signal dates for evaluation and excludes training observations whose
+outcome deadline reaches that period. A calibration is available only when the
+historical sample is large enough and improves the holdout Brier score over a
+constant-rate baseline. This is an initial check, not proof of future accuracy.
+`raw_score` is a fraction of sampled model paths, not a calibrated probability.
+Use `score` with the same options and a new output path
+to rank the latest snapshots; `--calibration-summary` can supply an eligible
+historical summary for probability estimates. Live future timestamps currently
+use weekdays, so exchange holidays need a calendar before production use.
+Use `--reuse-observations PATH_TO_CSV` in `backtest` mode to compare another
+DSLX file against the same saved Kronos paths without rerunning the model.
+
 ### Root Entry Scripts
 
 The main PowerShell entry surface is the root `run.ps1` frontend. It routes into the implementation scripts under `scripts/` so you only need one top-level launcher:

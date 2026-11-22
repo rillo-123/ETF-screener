@@ -41,6 +41,8 @@ function updateTabChrome(tab) {
   }
   if (tab === "playbook") {
     context.textContent = "Graph Playground: experiment with visual trade setups";
+  } else if (tab === "kronos") {
+    context.textContent = "Kronos Research: explore local forecast path scores";
   } else if (tab === "editor") {
     context.textContent = "DSLX Editor: shape entry and exit rules side by side";
   } else {
@@ -74,6 +76,10 @@ function showTab(tab) {
   if (tab === 'playbook') {
     loadPlaybook().catch((err) => {
       console.warn("Playbook failed to load", err);
+    });
+  } else if (tab === 'kronos') {
+    activateKronosTab().catch((err) => {
+      console.warn("Kronos tab failed to load", err);
     });
   }
 }

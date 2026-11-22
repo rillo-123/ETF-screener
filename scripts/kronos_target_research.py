@@ -1,0 +1,447 @@
+"""Research Kronos target-touch scores against realized outcomes and DSLX.
+
+The raw path fraction is a model score, not a calibrated probability. This
+script never sends Kronos output into the live screener or trading runner.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import torch
+import numpy as np
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "data" / "kronos" / "source"
+MODELS = ROOT / "data" / "kronos" / "models"
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(SOURCE))
+
+from ETF_screener.dslx import DSLXProgramInterpreter  # noqa: E402
+from ETF_screener.kronos_candidates import scan_candidates  # noqa: E402
+from model import Kronos, KronosPredictor, KronosTokenizer  # noqa: E402
+
+PRICE_COLUMNS = ("Open", "High", "Low", "Close")
+FRICTION = 0.0015
+
+
+def load_frame(path: Path) -> pd.DataFrame:
+    frame = pd.read_parquet(path)
+    required = ("Date", *PRICE_COLUMNS)
+    missing = [column for column in required if column not in frame]
+    if missing:
+        raise ValueError(f"{path}: missing {missing}")
+    frame = frame.copy()
+    frame["Date"] = pd.to_datetime(frame["Date"])
+    frame = frame.dropna(subset=list(required)).sort_values("Date")
+    frame = frame.drop_duplicates("Date", keep="last").reset_index(drop=True)
+    if "Volume" not in frame:
+        frame["Volume"] = 0.0
+    frame["Volume"] = frame["Volume"].fillna(0.0)
+    return frame
+
+
+def input_candles(snapshot: pd.DataFrame, lookback: int) -> pd.DataFrame:
+    candles = snapshot.tail(lookback).copy()
+    candles = candles.rename(
+        columns={column: column.lower() for column in PRICE_COLUMNS}
+    )
+    candles = candles.rename(columns={"Volume": "volume"})
+    candles["amount"] = candles["volume"] * candles["close"]
+    return candles[["open", "high", "low", "close", "volume", "amount"]].reset_index(
+        drop=True
+    )
+
+
+def target_price(entry: float, profit_pct: float, friction: float) -> float:
+    return entry * (1 + friction) * (1 + profit_pct / 100) / (1 - friction)
+
+
+def realized_outcome(
+    frame: pd.DataFrame, signal_index: int, profit_pct: float, days: int
+) -> dict:
+    first = signal_index + 1
+    end = first + days
+    if end > len(frame):
+        return {"complete": False, "hit": None, "entry_date": None, "deadline": None}
+    entry = float(frame.iloc[first].Open)
+    target = target_price(entry, profit_pct, FRICTION)
+    highs = frame.iloc[first:end].High.to_numpy(dtype=float)
+    hit_indexes = np.flatnonzero(highs >= target)
+    return {
+        "complete": True,
+        "hit": int(len(hit_indexes) > 0),
+        "entry_date": str(frame.iloc[first].Date.date()),
+        "deadline": str(frame.iloc[end - 1].Date.date()),
+        "first_hit_day": int(hit_indexes[0] + 1) if len(hit_indexes) else None,
+    }
+
+
+def dslx_match(
+    interpreter: DSLXProgramInterpreter | None, ticker: str, snapshot: pd.DataFrame
+) -> bool | None:
+    if interpreter is None:
+        return None
+    selected = {ticker: snapshot}
+    universes = {f"universe.{name}": selected for name in ("nasdaq", "sweden", "xetra")}
+    shown = interpreter.run(selected=selected, universes=universes)
+    return any(matches for matches in shown.values())
+
+
+def raw_path_score(
+    predictor: KronosPredictor,
+    snapshot: pd.DataFrame,
+    future_dates: pd.Series,
+    *,
+    profit_pct: float,
+    days: int,
+    paths: int,
+    seed: int,
+    lookback: int,
+) -> float:
+    candles = input_candles(snapshot, lookback)
+    x_dates = snapshot.Date.tail(len(candles)).reset_index(drop=True)
+    future_dates = future_dates.reset_index(drop=True)
+    # predict_batch returns each batch member separately. In contrast,
+    # predict(sample_count=N) averages N paths before returning them.
+    torch.manual_seed(seed)
+    forecasts = predictor.predict_batch(
+        df_list=[candles] * paths,
+        x_timestamp_list=[x_dates] * paths,
+        y_timestamp_list=[future_dates] * paths,
+        pred_len=days,
+        sample_count=1,
+        verbose=False,
+    )
+    touches = 0
+    for forecast in forecasts:
+        entry = float(forecast.iloc[0].open)
+        if entry <= 0 or not np.isfinite(entry):
+            continue
+        target = target_price(entry, profit_pct, FRICTION)
+        touches += bool((forecast.high.to_numpy(dtype=float) >= target).any())
+    return touches / paths
+
+
+def load_predictor(device: str) -> KronosPredictor:
+    if not SOURCE.is_dir():
+        raise FileNotFoundError(f"Kronos source missing: {SOURCE}")
+    tokenizer = KronosTokenizer.from_pretrained(str(MODELS / "Kronos-Tokenizer-base"))
+    model = Kronos.from_pretrained(str(MODELS / "Kronos-small"))
+    if device == "auto":
+        device = "cuda:0" if torch.cuda.is_available() else "cpu"
+    print(f"Kronos device: {device}", flush=True)
+    return KronosPredictor(model, tokenizer, device=device, max_context=512)
+
+
+def candidate_indexes(frame: pd.DataFrame, args: argparse.Namespace) -> list[int]:
+    dates = frame.Date
+    eligible = np.flatnonzero(
+        (dates >= pd.Timestamp(args.start))
+        & (dates <= pd.Timestamp(args.end))
+        & (np.arange(len(frame)) >= args.lookback - 1)
+    )
+    if args.mode == "score":
+        return [int(eligible[-1])] if len(eligible) else []
+    return [int(index) for index in eligible[:: args.step]]
+
+
+def calibrated_probability(raw_score: float, calibration: dict) -> float:
+    bucket = int(np.searchsorted(calibration["edges"], raw_score, side="right"))
+    return float(
+        calibration["bucket_rates"].get(str(bucket), calibration["global_rate"])
+    )
+
+
+def calibration_and_comparison(rows: pd.DataFrame, top_k: int) -> dict:
+    complete = rows[rows.complete].sort_values("signal_date").copy()
+    if complete.empty:
+        return {"complete": 0, "note": "No completed outcomes yet"}
+    dates = sorted(complete.signal_date.unique())
+    split_date = dates[max(1, int(len(dates) * 0.7))] if len(dates) > 1 else None
+    test = (
+        complete[complete.signal_date >= split_date].copy()
+        if split_date
+        else complete.iloc[0:0].copy()
+    )
+    train = (
+        complete[complete.deadline < split_date].copy()
+        if split_date
+        else complete.iloc[0:0].copy()
+    )
+    summary = {
+        "complete": len(complete),
+        "train": len(train),
+        "test": len(test),
+        "split_date": split_date,
+        "overall_hit_rate": float(complete.hit.mean()),
+        "holdout_hit_rate": float(test.hit.mean()) if len(test) else None,
+        "holdout_dates": int(test.signal_date.nunique()),
+        "raw_brier_test": (
+            float(np.mean((test.raw_score - test.hit) ** 2)) if len(test) else None
+        ),
+        "calibrated_brier_test": None,
+        "comparisons": {},
+    }
+    # Quantile buckets are deliberately simple and require enough independent
+    # observations. Sparse research runs retain raw scores only.
+    if (
+        len(train) >= 100
+        and train.signal_date.nunique() >= 8
+        and train.hit.sum() >= 20
+        and (len(train) - train.hit.sum()) >= 20
+        and train.raw_score.nunique() >= 4
+        and len(test) >= 30
+        and test.signal_date.nunique() >= 6
+    ):
+        edges = np.unique(np.quantile(train.raw_score, [0.25, 0.5, 0.75]))
+        train_bucket = np.searchsorted(edges, train.raw_score, side="right")
+        test_bucket = np.searchsorted(edges, test.raw_score, side="right")
+        rates = {
+            int(bucket): float((group.hit.sum() + 1) / (len(group) + 2))
+            for bucket, group in train.groupby(train_bucket)
+        }
+        global_rate = float((train.hit.sum() + 1) / (len(train) + 2))
+        test["calibrated_score"] = [
+            rates.get(int(bucket), global_rate) for bucket in test_bucket
+        ]
+        summary["calibrated_brier_test"] = float(
+            np.mean((test.calibrated_score - test.hit) ** 2)
+        )
+        summary["baseline_brier_test"] = float(np.mean((global_rate - test.hit) ** 2))
+        summary["calibration"] = {
+            "edges": edges.tolist(),
+            "bucket_rates": rates,
+            "global_rate": global_rate,
+            "training_hits": int(train.hit.sum()),
+            "training_rows": len(train),
+            "training_deadline_max": str(train.deadline.max()),
+            "validation_rows": len(test),
+        }
+        summary["calibration_eligible"] = (
+            summary["calibrated_brier_test"] <= summary["baseline_brier_test"] * 0.95
+        )
+    if len(test):
+        # All three methods are evaluated on the same holdout observations.
+        selections = {"kronos": [], "dslx": [], "kronos_within_dslx": []}
+        for _, group in test.groupby("signal_date"):
+            ranked = group.sort_values(["raw_score", "ticker"], ascending=[False, True])
+            selections["kronos"].extend(ranked.head(top_k).hit.tolist())
+            if group.dslx_match.notna().any():
+                matched = group[group.dslx_match == True]  # noqa: E712
+                selections["dslx"].extend(matched.hit.tolist())
+                selections["kronos_within_dslx"].extend(
+                    matched.sort_values(
+                        ["raw_score", "ticker"], ascending=[False, True]
+                    )
+                    .head(top_k)
+                    .hit.tolist()
+                )
+        summary["comparisons"] = {
+            name: {"n": len(hits), "hit_rate": float(np.mean(hits)) if hits else None}
+            for name, hits in selections.items()
+        }
+    return summary
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("score", "backtest"))
+    parser.add_argument("--tickers", nargs="+")
+    parser.add_argument("--universe", choices=("nasdaq", "sweden", "xetra"))
+    parser.add_argument("--max-stocks", type=int, default=100)
+    parser.add_argument("--min-turnover", type=float, default=1_000_000.0)
+    parser.add_argument("--min-price", type=float, default=5.0)
+    parser.add_argument("--start", default="2025-01-01")
+    parser.add_argument("--end", default=str(pd.Timestamp.today().date()))
+    parser.add_argument("--profit-pct", type=float, default=25.0)
+    parser.add_argument("--days", type=int, default=30)
+    parser.add_argument("--paths", type=int, default=16)
+    parser.add_argument("--lookback", type=int, default=256)
+    parser.add_argument("--step", type=int, default=30)
+    parser.add_argument("--top-k", type=int, default=5)
+    parser.add_argument("--seed", type=int, default=20261120)
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda:0"), default="auto")
+    parser.add_argument("--dslx", type=Path)
+    parser.add_argument("--calibration-summary", type=Path)
+    parser.add_argument("--reuse-observations", type=Path)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--prices", type=Path, default=ROOT / "data" / "parquet")
+    args = parser.parse_args()
+    if args.profit_pct <= 0 or args.days < 1 or args.paths < 1 or args.step < 1:
+        parser.error("profit-pct, days, paths, and step must be positive")
+    if not 1 <= args.max_stocks <= 500 or args.min_turnover < 0 or args.min_price <= 0:
+        parser.error(
+            "max-stocks must be 1–500; min-turnover and min-price must be valid"
+        )
+    if not 2 <= args.lookback <= 512:
+        parser.error("lookback must be between 2 and 512")
+    if args.output.exists():
+        parser.error(f"output already exists: {args.output}")
+    if not args.tickers and not args.universe and not args.reuse_observations:
+        parser.error("provide --tickers, --universe, or --reuse-observations")
+    if args.tickers and args.universe:
+        parser.error("choose either --tickers or --universe")
+    if args.universe and args.mode != "score":
+        parser.error("--universe applies only to score mode")
+    if args.reuse_observations and args.mode != "backtest":
+        parser.error("--reuse-observations applies only to backtest")
+    interpreter = (
+        DSLXProgramInterpreter(args.dslx.read_text(encoding="utf-8-sig"))
+        if args.dslx
+        else None
+    )
+    rows = []
+    selection = None
+    candidate_details = {}
+    if args.reuse_observations:
+        source_summary = json.loads(
+            (args.reuse_observations.parent / "summary.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        source_parameters = source_summary["parameters"]
+        for key in ("profit_pct", "days", "paths", "lookback"):
+            if getattr(args, key) != source_parameters[key]:
+                parser.error(
+                    f"--{key.replace('_', '-')} must match reused observations"
+                )
+        original = pd.read_csv(args.reuse_observations)
+        for ticker, group in original.groupby("ticker"):
+            frame = load_frame(args.prices / f"{ticker.lower()}_data.parquet")
+            for row in group.to_dict("records"):
+                snapshot = frame[frame.Date <= pd.Timestamp(row["signal_date"])]
+                row["dslx_match"] = dslx_match(interpreter, ticker, snapshot)
+                rows.append(row)
+    else:
+        if args.universe:
+            print(f"Scanning local {args.universe} histories…", flush=True)
+            candidates, selection = scan_candidates(
+                args.universe,
+                args.prices,
+                ROOT / "config",
+                lookback=args.lookback,
+                max_stocks=args.max_stocks,
+                min_turnover=args.min_turnover,
+                min_price=args.min_price,
+            )
+            args.tickers = [candidate["ticker"] for candidate in candidates]
+            candidate_details = {
+                candidate["ticker"]: candidate for candidate in candidates
+            }
+            print(
+                f"Selected {len(candidates)} of {selection['eligible_count']} eligible stocks",
+                flush=True,
+            )
+        predictor = load_predictor(args.device)
+        for ticker in args.tickers:
+            path = args.prices / f"{ticker.lower()}_data.parquet"
+            frame = load_frame(path)
+            for index in candidate_indexes(frame, args):
+                snapshot = frame.iloc[: index + 1]
+                actual_future = frame.Date.iloc[index + 1 : index + 1 + args.days]
+                if len(actual_future) == args.days:
+                    future_dates = actual_future
+                elif args.mode == "score":
+                    future_dates = pd.Series(
+                        pd.bdate_range(
+                            frame.Date.iloc[index] + pd.Timedelta(days=1),
+                            periods=args.days,
+                        )
+                    )
+                else:
+                    continue
+                outcome = realized_outcome(frame, index, args.profit_pct, args.days)
+                row = {
+                    "ticker": ticker.upper(),
+                    "signal_date": str(frame.Date.iloc[index].date()),
+                    "raw_score": raw_path_score(
+                        predictor,
+                        snapshot,
+                        future_dates,
+                        profit_pct=args.profit_pct,
+                        days=args.days,
+                        paths=args.paths,
+                        seed=args.seed + len(rows) * args.paths,
+                        lookback=args.lookback,
+                    ),
+                    "dslx_match": dslx_match(interpreter, ticker.upper(), snapshot),
+                    **outcome,
+                }
+                if ticker.upper() in candidate_details:
+                    row["candidate_atr_pct"] = candidate_details[ticker.upper()][
+                        "atr_pct"
+                    ]
+                    row["candidate_median_turnover"] = candidate_details[
+                        ticker.upper()
+                    ]["median_turnover"]
+                rows.append(row)
+                print(
+                    f"{row['ticker']} {row['signal_date']}: {row['raw_score']:.3f}",
+                    flush=True,
+                )
+    result = pd.DataFrame(rows)
+    if args.mode == "score" and len(result):
+        result = result.sort_values(
+            ["raw_score", "ticker"], ascending=[False, True]
+        ).reset_index(drop=True)
+        result.insert(
+            0, "rank", result.raw_score.rank(method="min", ascending=False).astype(int)
+        )
+        if args.calibration_summary:
+            past = json.loads(args.calibration_summary.read_text(encoding="utf-8"))
+            parameters = past["parameters"]
+            if (
+                parameters["profit_pct"] != args.profit_pct
+                or parameters["days"] != args.days
+                or parameters["lookback"] != args.lookback
+                or parameters["paths"] != args.paths
+            ):
+                parser.error(
+                    "calibration target, horizon, lookback, and path count must match"
+                )
+            if not past.get("calibration_eligible"):
+                parser.error("calibration summary has no holdout-eligible calibration")
+            if result.signal_date.min() <= past["calibration"]["training_deadline_max"]:
+                parser.error(
+                    "score date must follow the calibration training deadlines"
+                )
+            result["calibrated_probability"] = [
+                calibrated_probability(score, past["calibration"])
+                for score in result.raw_score
+            ]
+            result = result.sort_values(
+                ["calibrated_probability", "raw_score", "ticker"],
+                ascending=[False, False, True],
+            ).reset_index(drop=True)
+            result["rank"] = result.calibrated_probability.rank(
+                method="min", ascending=False
+            ).astype(int)
+    args.output.mkdir(parents=True)
+    result.to_csv(args.output / "observations.csv", index=False)
+    summary = (
+        calibration_and_comparison(result, args.top_k)
+        if args.mode == "backtest"
+        else {"scored": len(result)}
+    )
+    summary["parameters"] = {
+        key: str(value) if isinstance(value, Path) else value
+        for key, value in vars(args).items()
+    }
+    if selection is not None:
+        summary["candidate_selection"] = selection
+    summary["raw_score_note"] = (
+        "Fraction of sampled Kronos paths touching the net target; not a calibrated probability."
+    )
+    (args.output / "summary.json").write_text(
+        json.dumps(summary, indent=2), encoding="utf-8"
+    )
+    print(json.dumps(summary, indent=2))
+
+
+if __name__ == "__main__":
+    main()

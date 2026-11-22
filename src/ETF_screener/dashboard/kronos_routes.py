@@ -1,0 +1,239 @@
+"""Local, bounded Kronos research jobs for the dashboard."""
+
+from __future__ import annotations
+
+import csv
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from threading import Lock
+from typing import Literal
+from uuid import uuid4
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from ETF_screener.config_loader import get_paths
+
+ROOT = Path(__file__).resolve().parents[3]
+RUNNER = ROOT / "scripts" / "kronos_target_research.py"
+RUNS = ROOT / "data" / "kronos" / "dashboard-runs"
+DSLX = ROOT / "strategies" / "dslx"
+RUN_RE = re.compile(r"^[a-f0-9]{32}$")
+
+router = APIRouter(prefix="/api/kronos", tags=["kronos"])
+_lock = Lock()
+_active: dict | None = None
+
+
+class KronosRequest(BaseModel):
+    market: Literal["nasdaq", "sweden", "xetra"] = "nasdaq"
+    max_stocks: int = Field(ge=1, le=500)
+    min_turnover: float = Field(ge=0, le=10_000_000_000)
+    min_price: float = Field(gt=0, le=1_000_000)
+    profit_pct: float = Field(gt=0, le=100)
+    days: int = Field(ge=1, le=60)
+    paths: int = Field(ge=1, le=32)
+    dslx_file: str | None = None
+
+
+def _run_dir(run_id: str) -> Path:
+    if not RUN_RE.fullmatch(run_id):
+        raise HTTPException(status_code=400, detail="Invalid run ID")
+    return RUNS / run_id
+
+
+def _prices_dir() -> Path:
+    configured = Path(get_paths()["data"]["parquet"])
+    return configured if configured.is_absolute() else ROOT / configured
+
+
+def _status_locked() -> dict:
+    if _active is None:
+        return {"active": False, "run_id": None}
+    process = _active["process"]
+    code = process.poll()
+    log_path = _active["log_path"]
+    lines = (
+        log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        if log_path.exists()
+        else []
+    )
+    progress = next(
+        (
+            line
+            for line in reversed(lines)
+            if re.match(r"^[A-Z0-9.\-]+ \d{4}-\d{2}-\d{2}:", line)
+        ),
+        lines[-1] if lines else "",
+    )
+    return {
+        "active": code is None,
+        "run_id": _active["run_id"],
+        "exit_code": code,
+        "progress": progress,
+        "error": "\n".join(lines[-6:]) if code not in (None, 0) else None,
+        "cancelled": bool(_active.get("cancelled")),
+    }
+
+
+@router.get("/options")
+def kronos_options() -> dict:
+    files = sorted(path.stem for path in DSLX.glob("*.dslx") if path.is_file())
+    return {
+        "available": RUNNER.is_file()
+        and (ROOT / "data/kronos/source/model").is_dir()
+        and (ROOT / "data/kronos/models/Kronos-small").is_dir()
+        and (ROOT / "data/kronos/models/Kronos-Tokenizer-base").is_dir(),
+        "dslx_files": files,
+        "markets": ["nasdaq", "sweden", "xetra"],
+        "max_stocks": 500,
+        "max_days": 60,
+        "max_paths": 32,
+    }
+
+
+@router.get("/status")
+def kronos_status() -> dict:
+    with _lock:
+        return _status_locked()
+
+
+@router.post("/run")
+def start_kronos_run(payload: KronosRequest) -> dict:
+    if not RUNNER.is_file():
+        raise HTTPException(
+            status_code=503, detail="Kronos research runner is unavailable"
+        )
+    prices = _prices_dir()
+    strategy = None
+    if payload.dslx_file:
+        if not re.fullmatch(r"[A-Za-z0-9_\-]+", payload.dslx_file):
+            raise HTTPException(status_code=400, detail="Invalid DSLX file")
+        strategy = DSLX / f"{payload.dslx_file}.dslx"
+        if not strategy.is_file():
+            raise HTTPException(status_code=400, detail="DSLX file not found")
+    with _lock:
+        if _status_locked()["active"]:
+            raise HTTPException(
+                status_code=409, detail="A Kronos job is already running"
+            )
+        run_id = uuid4().hex
+        directory = _run_dir(run_id)
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        command = [
+            sys.executable,
+            str(RUNNER),
+            "score",
+            "--universe",
+            payload.market,
+            "--max-stocks",
+            str(payload.max_stocks),
+            "--min-turnover",
+            str(payload.min_turnover),
+            "--min-price",
+            str(payload.min_price),
+            "--profit-pct",
+            str(payload.profit_pct),
+            "--days",
+            str(payload.days),
+            "--paths",
+            str(payload.paths),
+            "--prices",
+            str(prices),
+            "--output",
+            str(directory),
+        ]
+        if strategy:
+            command.extend(["--dslx", str(strategy)])
+        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        log_path = directory.parent / f"{run_id}.log"
+        with log_path.open("w", encoding="utf-8") as log:
+            try:
+                process = subprocess.Popen(
+                    command,
+                    cwd=ROOT,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    creationflags=flags,
+                )
+            except OSError as exc:
+                raise HTTPException(
+                    status_code=503, detail=f"Could not start Kronos: {exc}"
+                ) from exc
+        global _active
+        _active = {
+            "run_id": run_id,
+            "process": process,
+            "directory": directory,
+            "log_path": log_path,
+            "cancelled": False,
+        }
+        return {"run_id": run_id, "active": True}
+
+
+@router.post("/cancel")
+def cancel_kronos_run() -> dict:
+    with _lock:
+        if _active is None or _active["process"].poll() is not None:
+            raise HTTPException(status_code=409, detail="No Kronos job is running")
+        _active["process"].terminate()
+        _active["cancelled"] = True
+        return {"run_id": _active["run_id"], "cancelled": True}
+
+
+@router.get("/runs")
+def list_kronos_runs() -> dict:
+    if not RUNS.is_dir():
+        return {"runs": []}
+    runs = []
+    for summary_path in sorted(
+        RUNS.glob("*/summary.json"), key=lambda path: path.stat().st_mtime, reverse=True
+    )[:20]:
+        if RUN_RE.fullmatch(summary_path.parent.name):
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            runs.append(
+                {
+                    "run_id": summary_path.parent.name,
+                    "scored": summary.get("scored", 0),
+                    "created_at": datetime.fromtimestamp(
+                        summary_path.stat().st_mtime, timezone.utc
+                    ).isoformat(),
+                    "parameters": summary.get("parameters", {}),
+                }
+            )
+    return {"runs": runs}
+
+
+@router.get("/runs/{run_id}")
+def get_kronos_run(run_id: str) -> dict:
+    directory = _run_dir(run_id)
+    summary_path = directory / "summary.json"
+    csv_path = directory / "observations.csv"
+    if not summary_path.is_file() or not csv_path.is_file():
+        raise HTTPException(
+            status_code=404, detail="Run is not finished or does not exist"
+        )
+    with csv_path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    return {
+        "run_id": run_id,
+        "summary": json.loads(summary_path.read_text(encoding="utf-8")),
+        "rows": rows,
+        "download_url": f"/api/kronos/runs/{run_id}/download",
+    }
+
+
+@router.get("/runs/{run_id}/download")
+def download_kronos_run(run_id: str) -> FileResponse:
+    csv_path = _run_dir(run_id) / "observations.csv"
+    if not csv_path.is_file():
+        raise HTTPException(status_code=404, detail="Run not found")
+    return FileResponse(
+        csv_path, media_type="text/csv", filename=f"kronos-{run_id}.csv"
+    )
