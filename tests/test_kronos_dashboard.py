@@ -6,8 +6,27 @@ from fastapi.testclient import TestClient
 
 from ETF_screener.dashboard.app_fast import app
 from ETF_screener.dashboard import kronos_routes
+from ETF_screener.dashboard.kronos_routes import KronosRequest
 
 client = TestClient(app)
+
+
+def test_kronos_legacy_form_uses_activity_and_trend_defaults():
+    request = KronosRequest.model_validate(
+        {
+            "market": "nasdaq",
+            "max_stocks": 10,
+            "min_turnover": 1_000_000,
+            "min_price": 5,
+            "profit_pct": 25,
+            "days": 30,
+            "paths": 8,
+        }
+    )
+    assert request.min_volume_ratio == 1.0
+    assert request.max_drawdown_pct == 25.0
+    assert request.min_20d_return_pct == 0.0
+    assert request.min_range_pct == 2.0
 
 
 def test_kronos_rejects_invalid_parameters():
