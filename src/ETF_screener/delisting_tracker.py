@@ -130,6 +130,8 @@ class DelistingTracker:
         ticker: str,
         reason: str = "No data found during refresh",
         observed_on: date | None = None,
+        promotable: bool = True,
+        retry_after_session: date | None = None,
     ) -> dict[str, Any]:
         ticker_key = _normalize_ticker(ticker)
         if not ticker_key or self.is_blacklisted(ticker_key):
@@ -146,7 +148,10 @@ class DelistingTracker:
             "first_missing": first_missing.isoformat(),
             "last_missing": today.isoformat(),
             "missing_days": missing_days,
+            "promotable": promotable,
         }
+        if retry_after_session is not None:
+            payload["retry_after_session"] = retry_after_session.isoformat()
         state[ticker_key] = payload
         self._save_json(self.missing_file, state)
         return payload
@@ -172,6 +177,8 @@ class DelistingTracker:
         changed = False
 
         for ticker, entry in list(state.items()):
+            if entry.get("promotable") is False:
+                continue
             first_missing = _parse_day(entry.get("first_missing")) or _parse_day(
                 entry.get("last_missing")
             )

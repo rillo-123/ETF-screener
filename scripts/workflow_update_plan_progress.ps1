@@ -10,10 +10,10 @@ What it does:
   4. Optionally prepends new notes into the detailed companion plan files under plan/.
 
 Usage:
-  .\workflow_update_plan_progress.ps1 -Summary "Added a new workflow helper."
-  .\workflow_update_plan_progress.ps1 -Objective "Build a better refresh pipeline."
-  .\workflow_update_plan_progress.ps1 -Summary "Shipped the helper." -NextResumePoint "Run it after the next turn."
-  .\workflow_update_plan_progress.ps1 -Summary "..." -LockedDecision "Keep a root plan.md entrypoint plus companion plan files tracked in the repo."
+  .\scripts\workflow_update_plan_progress.ps1 -Summary "Added a new workflow helper."
+  .\scripts\workflow_update_plan_progress.ps1 -Objective "Build a better refresh pipeline."
+  .\scripts\workflow_update_plan_progress.ps1 -Summary "Shipped the helper." -NextResumePoint "Run it after the next turn."
+  .\scripts\workflow_update_plan_progress.ps1 -Summary "..." -LockedDecision "Keep a root plan.md entrypoint plus companion plan files tracked in the repo."
 
 The Summary notes are used for both plan/current-state.md prepends and the new progress.md entry.
 #>
@@ -35,10 +35,10 @@ workflow_update_plan_progress.ps1
 Plan/progress maintenance workflow for the ETF Screener repo.
 
 Usage:
-  .\workflow_update_plan_progress.ps1 -Summary "Added a new workflow helper."
-  .\workflow_update_plan_progress.ps1 -Objective "Build a better refresh pipeline."
-  .\workflow_update_plan_progress.ps1 -Summary "Shipped the helper." -NextResumePoint "Run it after the next turn."
-  .\workflow_update_plan_progress.ps1 -Summary "..." -LockedDecision "Keep a root plan.md entrypoint plus companion plan files tracked in the repo."
+  .\scripts\workflow_update_plan_progress.ps1 -Summary "Added a new workflow helper."
+  .\scripts\workflow_update_plan_progress.ps1 -Objective "Build a better refresh pipeline."
+  .\scripts\workflow_update_plan_progress.ps1 -Summary "Shipped the helper." -NextResumePoint "Run it after the next turn."
+  .\scripts\workflow_update_plan_progress.ps1 -Summary "..." -LockedDecision "Keep a root plan.md entrypoint plus companion plan files tracked in the repo."
 
 Behavior:
   1. Updates the "Last updated" stamp in root plan.md.

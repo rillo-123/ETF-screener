@@ -7,7 +7,9 @@ script never sends Kronos output into the live screener or trading runner.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -29,9 +31,13 @@ from ETF_screener.kronos_candidates import (  # noqa: E402
     candidate_metrics,
     scan_candidates,
 )
+from ETF_screener.kronos_forecast_cache import ForecastCache  # noqa: E402
+from ETF_screener.kronos_history import RUN_ROOTS, sync_history  # noqa: E402
+from ETF_screener.kronos_valuation import enrich_score  # noqa: E402
 from ETF_screener.kronos_outcomes import (  # noqa: E402
-    path_scores,
     realized_outcome,
+    score_path_summaries,
+    summarize_paths,
 )
 from model import Kronos, KronosPredictor, KronosTokenizer  # noqa: E402
 
@@ -78,20 +84,16 @@ def dslx_match(
     return any(matches for matches in shown.values())
 
 
-def raw_path_score(
+def forecast_paths(
     predictor: KronosPredictor,
-    snapshot: pd.DataFrame,
+    candles: pd.DataFrame,
+    x_dates: pd.Series,
     future_dates: pd.Series,
     *,
-    profit_pct: float,
     days: int,
     paths: int,
     seed: int,
-    lookback: int,
-) -> tuple[float, float]:
-    candles = input_candles(snapshot, lookback)
-    x_dates = snapshot.Date.tail(len(candles)).reset_index(drop=True)
-    future_dates = future_dates.reset_index(drop=True)
+) -> np.ndarray:
     # predict_batch returns each batch member separately. In contrast,
     # predict(sample_count=N) averages N paths before returning them.
     torch.manual_seed(seed)
@@ -103,7 +105,31 @@ def raw_path_score(
         sample_count=1,
         verbose=False,
     )
-    return path_scores(forecasts, profit_pct)
+    return summarize_paths(forecasts)
+
+
+def forecast_environment(device: str) -> bytes:
+    digest = hashlib.sha256(f"{device}:{torch.__version__}".encode())
+    digest.update(Path(__file__).read_bytes())
+    for file in sorted((SOURCE / "model").glob("*.py")):
+        digest.update(file.read_bytes())
+    for directory in ("Kronos-small", "Kronos-Tokenizer-base"):
+        for file in sorted((MODELS / directory).glob("*")):
+            if file.is_file() and file.suffix in {".safetensors", ".bin", ".json"}:
+                stat = file.stat()
+                digest.update(
+                    f"{directory}/{file.name}:{stat.st_size}:{stat.st_mtime_ns}".encode()
+                )
+    return digest.digest()
+
+
+def forecast_key(environment, candles, x_dates, future_dates, days, paths, seed) -> str:
+    digest = hashlib.sha256(environment)
+    digest.update(f"{days}:{paths}:{seed}".encode())
+    digest.update(candles.to_numpy(dtype="<f8").tobytes())
+    for dates in (x_dates, future_dates):
+        digest.update(dates.to_numpy(dtype="datetime64[ns]").tobytes())
+    return digest.hexdigest()
 
 
 def load_predictor(device: str) -> KronosPredictor:
@@ -161,9 +187,13 @@ def historical_universe_snapshots(args: argparse.Namespace) -> list[tuple]:
                 lookback=args.lookback,
                 min_turnover=args.min_turnover,
                 min_price=args.min_price,
+                max_price=args.max_price,
+                recent_gain_days=args.recent_gain_days,
+                min_recent_gain_pct=args.min_recent_gain_pct,
                 min_volume_ratio=args.min_volume_ratio,
                 max_drawdown_pct=args.max_drawdown_pct,
                 min_20d_return_pct=args.min_20d_return_pct,
+                max_20d_return_pct=args.max_20d_return_pct,
                 min_range_pct=args.min_range_pct,
             )
             if metrics is not None:
@@ -338,9 +368,13 @@ def main() -> None:
     parser.add_argument("--max-stocks", type=int, default=100)
     parser.add_argument("--min-turnover", type=float, default=1_000_000.0)
     parser.add_argument("--min-price", type=float, default=5.0)
+    parser.add_argument("--max-price", type=float)
+    parser.add_argument("--recent-gain-days", type=int)
+    parser.add_argument("--min-recent-gain-pct", type=float)
     parser.add_argument("--min-volume-ratio", type=float, default=1.0)
     parser.add_argument("--max-drawdown-pct", type=float, default=25.0)
     parser.add_argument("--min-20d-return-pct", type=float, default=0.0)
+    parser.add_argument("--max-20d-return-pct", type=float)
     parser.add_argument("--min-range-pct", type=float, default=2.0)
     parser.add_argument("--start", default="2025-01-01")
     parser.add_argument("--end", default=str(pd.Timestamp.today().date()))
@@ -358,6 +392,9 @@ def main() -> None:
     parser.add_argument("--reuse-observations", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--prices", type=Path, default=ROOT / "data" / "parquet")
+    parser.add_argument(
+        "--forecast-cache", type=Path, default=MODELS.parent / "forecast-cache.sqlite3"
+    )
     args = parser.parse_args()
     if args.profit_pct <= 0 or args.days < 1 or args.paths < 1 or args.step < 1:
         parser.error("profit-pct, days, paths, and step must be positive")
@@ -365,10 +402,20 @@ def main() -> None:
         parser.error(
             "max-stocks must be 1–500; min-turnover and min-price must be valid"
         )
+    if args.max_price is not None and args.max_price <= args.min_price:
+        parser.error("max-price must exceed min-price")
+    if (args.recent_gain_days is None) != (args.min_recent_gain_pct is None):
+        parser.error("recent-gain-days and min-recent-gain-pct must be set together")
+    if args.recent_gain_days is not None and not 1 <= args.recent_gain_days <= 512:
+        parser.error("recent-gain-days must be 1–512")
     if not 0 <= args.min_volume_ratio <= 10 or not 0 <= args.max_drawdown_pct <= 100:
         parser.error("min-volume-ratio must be 0–10 and max-drawdown-pct 0–100")
     if not 0 <= args.min_20d_return_pct <= 100:
         parser.error("min-20d-return-pct must be 0–100")
+    if args.max_20d_return_pct is not None and not (
+        args.min_20d_return_pct < args.max_20d_return_pct <= 1000
+    ):
+        parser.error("max-20d-return-pct must exceed the minimum and be at most 1000")
     if not 0 <= args.min_range_pct <= 100:
         parser.error("min-range-pct must be 0–100")
     if not 2 <= args.lookback <= 512:
@@ -387,6 +434,7 @@ def main() -> None:
         else None
     )
     rows = []
+    reused_forecasts = 0
     selection = None
     candidate_details = {}
     if args.reuse_observations:
@@ -421,9 +469,13 @@ def main() -> None:
                         lookback=args.lookback,
                         min_turnover=args.min_turnover,
                         min_price=args.min_price,
+                        max_price=args.max_price,
+                        recent_gain_days=args.recent_gain_days,
+                        min_recent_gain_pct=args.min_recent_gain_pct,
                         min_volume_ratio=args.min_volume_ratio,
                         max_drawdown_pct=args.max_drawdown_pct,
                         min_20d_return_pct=args.min_20d_return_pct,
+                        max_20d_return_pct=args.max_20d_return_pct,
                         min_range_pct=args.min_range_pct,
                     )
                     if metrics is None:
@@ -449,10 +501,17 @@ def main() -> None:
                 max_stocks=args.max_stocks,
                 min_turnover=args.min_turnover,
                 min_price=args.min_price,
+                max_price=args.max_price,
+                recent_gain_days=args.recent_gain_days,
+                min_recent_gain_pct=args.min_recent_gain_pct,
                 min_volume_ratio=args.min_volume_ratio,
                 max_drawdown_pct=args.max_drawdown_pct,
                 min_20d_return_pct=args.min_20d_return_pct,
+                max_20d_return_pct=args.max_20d_return_pct,
                 min_range_pct=args.min_range_pct,
+                on_progress=lambda done, total: print(
+                    f"KRONOS_PROGRESS screening {done}/{total}", flush=True
+                ),
             )
             args.tickers = [candidate["ticker"] for candidate in candidates]
             candidate_details = {
@@ -462,7 +521,18 @@ def main() -> None:
                 f"Selected {len(candidates)} of {selection['eligible_count']} eligible stocks",
                 flush=True,
             )
-        predictor = load_predictor(args.device)
+        cache = None
+        predictor = None
+        device = args.device
+        if args.mode == "score":
+            print("KRONOS_PROGRESS loading", flush=True)
+            if device == "auto":
+                device = "cuda:0" if torch.cuda.is_available() else "cpu"
+            try:
+                environment = forecast_environment(device)
+                cache = ForecastCache(args.forecast_cache)
+            except (OSError, sqlite3.Error) as exc:
+                print(f"Forecast cache unavailable: {exc}", flush=True)
         if historical_work is None:
             work = []
             for ticker in args.tickers:
@@ -473,6 +543,8 @@ def main() -> None:
                 )
         else:
             work = historical_work
+        if args.mode == "score":
+            print(f"KRONOS_PROGRESS scoring 0/{len(work)}", flush=True)
         for ticker, frame, index, details in work:
             snapshot = frame.iloc[: index + 1]
             actual_future = frame.Date.iloc[index + 1 : index + 1 + args.days]
@@ -488,16 +560,52 @@ def main() -> None:
             else:
                 continue
             outcome = realized_outcome(frame, index, args.profit_pct, args.days)
-            target_score, profit_score = raw_path_score(
-                predictor,
-                snapshot,
-                future_dates,
-                profit_pct=args.profit_pct,
-                days=args.days,
-                paths=args.paths,
-                seed=args.seed + len(rows) * args.paths,
-                lookback=args.lookback,
-            )
+            candles = input_candles(snapshot, args.lookback)
+            x_dates = snapshot.Date.tail(len(candles)).reset_index(drop=True)
+            future_dates = future_dates.reset_index(drop=True)
+            seed = args.seed + len(rows) * args.paths
+            if args.mode == "score":
+                identity = f"{args.seed}:{ticker.upper()}:{x_dates.iloc[-1]}"
+                seed = int.from_bytes(
+                    hashlib.sha256(identity.encode()).digest()[:8], "little"
+                )
+            prices = None
+            if cache is not None:
+                key = forecast_key(
+                    environment,
+                    candles,
+                    x_dates,
+                    future_dates,
+                    args.days,
+                    args.paths,
+                    seed,
+                )
+                try:
+                    prices = cache.get(key, args.paths)
+                except sqlite3.Error as exc:
+                    print(f"Forecast cache unavailable: {exc}", flush=True)
+                    cache = None
+            if prices is None:
+                if predictor is None:
+                    predictor = load_predictor(device)
+                prices = forecast_paths(
+                    predictor,
+                    candles,
+                    x_dates,
+                    future_dates,
+                    days=args.days,
+                    paths=args.paths,
+                    seed=seed,
+                )
+                if cache is not None:
+                    try:
+                        cache.put(key, prices)
+                    except sqlite3.Error as exc:
+                        print(f"Forecast cache unavailable: {exc}", flush=True)
+                        cache = None
+            else:
+                reused_forecasts += 1
+            target_score, profit_score = score_path_summaries(prices, args.profit_pct)
             row = {
                 "ticker": ticker.upper(),
                 "signal_date": str(frame.Date.iloc[index].date()),
@@ -514,22 +622,37 @@ def main() -> None:
                     "drawdown_pct",
                     "return_20d_pct",
                     "return_50d_pct",
+                    "recent_gain_pct",
                 ):
-                    row[f"candidate_{metric}"] = details[metric]
+                    if metric in details:
+                        row[f"candidate_{metric}"] = details[metric]
             rows.append(row)
             print(
                 f"{row['ticker']} {row['signal_date']}: target {row['raw_score']:.3f}, profit {row['raw_profit_score']:.3f}",
                 flush=True,
             )
+            if args.mode == "score":
+                print(f"KRONOS_PROGRESS scoring {len(rows)}/{len(work)}", flush=True)
+    if args.mode == "score":
+        print("KRONOS_PROGRESS saving", flush=True)
     result = pd.DataFrame(rows)
+    if args.mode == "score" and result.empty:
+        result = pd.DataFrame(columns=[
+            "rank", "ticker", "signal_date", "raw_score", "raw_profit_score",
+            "dslx_match", "candidate_atr_pct", "candidate_median_turnover",
+            "candidate_volume_ratio", "candidate_drawdown_pct",
+            "candidate_return_20d_pct", "candidate_return_50d_pct",
+        ])
     if args.mode == "score" and len(result):
+        ranking_score = "raw_score" if args.recent_gain_days is not None else "raw_profit_score"
+        secondary_score = "raw_profit_score" if ranking_score == "raw_score" else "raw_score"
         result = result.sort_values(
-            ["raw_profit_score", "raw_score", "ticker"], ascending=[False, False, True]
+            [ranking_score, secondary_score, "ticker"], ascending=[False, False, True]
         ).reset_index(drop=True)
         result.insert(
             0,
             "rank",
-            result.raw_profit_score.rank(method="min", ascending=False).astype(int),
+            result[ranking_score].rank(method="min", ascending=False).astype(int),
         )
         if args.calibration_summary:
             past = json.loads(args.calibration_summary.read_text(encoding="utf-8"))
@@ -545,9 +668,13 @@ def main() -> None:
                 "max_stocks",
                 "min_turnover",
                 "min_price",
+                "max_price",
+                "recent_gain_days",
+                "min_recent_gain_pct",
                 "min_volume_ratio",
                 "max_drawdown_pct",
                 "min_20d_return_pct",
+                "max_20d_return_pct",
                 "min_range_pct",
             )
             if any(parameters.get(key) != getattr(args, key) for key in matched):
@@ -590,15 +717,25 @@ def main() -> None:
                 ]
                 result["profit_probability_low"] = [bounds[0] for bounds in intervals]
                 result["profit_probability_high"] = [bounds[1] for bounds in intervals]
-            ranking = "profit_probability" if profit_ok else "calibrated_probability"
+            ranking = (
+                "calibrated_probability" if args.recent_gain_days is not None and target_ok
+                else "profit_probability" if profit_ok else "calibrated_probability"
+            )
             result = result.sort_values(
                 [ranking, "raw_profit_score", "ticker"], ascending=[False, False, True]
             ).reset_index(drop=True)
             result["rank"] = (
                 result[ranking].rank(method="min", ascending=False).astype(int)
             )
+    valuation_snapshot = None
+    if args.mode == "score":
+        result, valuation_snapshot = enrich_score(result)
     args.output.mkdir(parents=True)
     result.to_csv(args.output / "observations.csv", index=False)
+    if valuation_snapshot is not None:
+        (args.output / "valuation-snapshot.json").write_text(
+            json.dumps(valuation_snapshot, indent=2, default=str) + "\n", encoding="utf-8"
+        )
     if args.mode == "backtest":
         summary = calibration_and_comparison(result, args.top_k)
         summary["profit"] = (
@@ -607,7 +744,7 @@ def main() -> None:
             else {"complete": 0, "note": "Saved paths lack deadline profit scores"}
         )
     else:
-        summary = {"scored": len(result)}
+        summary = {"scored": len(result), "forecast_cache_hits": reused_forecasts}
     summary["parameters"] = {
         key: str(value) if isinstance(value, Path) else value
         for key, value in vars(args).items()
@@ -648,6 +785,12 @@ def main() -> None:
     (args.output / "summary.json").write_text(
         json.dumps(summary, indent=2), encoding="utf-8"
     )
+    if args.mode == "score" and args.output.resolve().parent in RUN_ROOTS:
+        imported, total_rows = sync_history()
+        print(
+            f"Kronos Parquet history: imported {imported} runs; {total_rows} rows.",
+            flush=True,
+        )
     print(json.dumps(summary, indent=2))
 
 

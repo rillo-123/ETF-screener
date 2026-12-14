@@ -1,0 +1,11 @@
+{
+  "sources": ["nasdaq"],
+  "no_data_streak_limit": 12,
+  "max_tickers_per_run": 100,
+  "probe_symbols": ["AAPL", "MSFT"],
+  "wake_settle_seconds": 30,
+  "readiness_retry_seconds": 45,
+  "readiness_attempts": 4,
+  "log_every_successes": 25,
+  "keep_progress_entries": 100
+}

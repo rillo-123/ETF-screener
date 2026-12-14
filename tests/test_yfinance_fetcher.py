@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
 import pytest
-from yfinance.exceptions import YFRateLimitError
+from yfinance.exceptions import YFPricesMissingError, YFRateLimitError
 
 from ETF_screener import yfinance_fetcher
 from ETF_screener.yfinance_fetcher import YFinanceFetcher, _YahooRequestGate
@@ -79,3 +79,79 @@ def test_yahoo_rate_limit_opens_shared_circuit_without_ticker_retries(monkeypatc
 
     assert calls == 1
     assert _YahooRequestGate._blocked_until >= started + 0.02
+
+
+def test_diagnostics_record_underlying_request_error_without_token(monkeypatch, capsys):
+    monkeypatch.setenv("ETF_SCREENER_YAHOO_DIAGNOSTICS", "1")
+    monkeypatch.setattr(yfinance_fetcher, "YAHOO_MIN_REQUEST_INTERVAL_SECONDS", 0.0)
+    monkeypatch.setattr(yfinance_fetcher, "_retry_pause", lambda *_args: None)
+    options = []
+
+    class BrokenTicker:
+        def __init__(self, _symbol):
+            pass
+
+        def history(self, **kwargs):
+            options.append(kwargs)
+            raise TimeoutError("network timeout token=secret-value")
+
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", BrokenTicker)
+    with pytest.raises(TimeoutError, match="network timeout"):
+        YFinanceFetcher().fetch_historical_data("AAA")
+
+    diagnostics = capsys.readouterr().err
+    assert len(options) == 3
+    assert all(call["raise_errors"] is True for call in options)
+    assert '"error_type": "TimeoutError"' in diagnostics
+    assert "token=[redacted]" in diagnostics
+    assert "secret-value" not in diagnostics
+
+
+def test_transient_timeout_retries_with_exponential_backoff(monkeypatch):
+    monkeypatch.setattr(yfinance_fetcher, "YAHOO_MIN_REQUEST_INTERVAL_SECONDS", 0.0)
+    delays = []
+    monkeypatch.setattr(
+        yfinance_fetcher, "_retry_pause", lambda seconds, cancel_event=None: delays.append(seconds)
+    )
+    calls = 0
+
+    class RecoveringTicker:
+        def __init__(self, _symbol):
+            pass
+
+        def history(self, **_kwargs):
+            nonlocal calls
+            calls += 1
+            if calls < 3:
+                raise TimeoutError("network timed out")
+            return _history_frame()
+
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", RecoveringTicker)
+    frame = YFinanceFetcher().fetch_historical_data("AAA")
+    assert not frame.empty
+    assert calls == 3
+    assert delays == [2.0, 4.0]
+
+
+def test_missing_prices_do_not_use_exponential_backoff(monkeypatch):
+    monkeypatch.setattr(yfinance_fetcher, "YAHOO_MIN_REQUEST_INTERVAL_SECONDS", 0.0)
+    delays = []
+    monkeypatch.setattr(
+        yfinance_fetcher, "_retry_pause", lambda seconds, cancel_event=None: delays.append(seconds)
+    )
+    calls = 0
+
+    class MissingTicker:
+        def __init__(self, _symbol):
+            pass
+
+        def history(self, **_kwargs):
+            nonlocal calls
+            calls += 1
+            raise YFPricesMissingError("AAA", "")
+
+    monkeypatch.setattr(yfinance_fetcher.yf, "Ticker", MissingTicker)
+    with pytest.raises(ValueError, match="No data found"):
+        YFinanceFetcher().fetch_historical_data("AAA")
+    assert calls == 2
+    assert delays == [0.5]

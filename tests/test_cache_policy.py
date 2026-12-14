@@ -132,3 +132,44 @@ def test_external_override_requires_marker_on_every_access(tmp_path, monkeypatch
     marker.unlink()
     with pytest.raises(RuntimeError, match="No replacement store"):
         config_loader.get_paths()
+
+
+def test_local_storage_mode_uses_repo_paths_without_external_drive(tmp_path, monkeypatch):
+    import json
+
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "paths.json").write_text(
+        json.dumps(
+            {
+                "data": {
+                    "etf_db": "data/etf_db/etfs.db",
+                    "parquet": "data/parquet",
+                    "cache": "data/cache",
+                }
+            }
+        )
+    )
+    (config / "paths.local.json").write_text(
+        json.dumps(
+            {
+                "storage_mode": "local",
+                "external_storage_root": str(tmp_path / "missing-drive"),
+                "data": {
+                    "parquet": "F:/ETF-screener-data/parquet",
+                    "cache": "F:/ETF-screener-data/cache",
+                },
+            }
+        )
+    )
+    monkeypatch.setattr(config_loader, "CONFIG_DIR", config)
+    monkeypatch.setattr(config_loader, "_paths_cache", None)
+    monkeypatch.delenv("ETF_SCREENER_IGNORE_LOCAL_PATHS")
+
+    paths = config_loader.get_paths()
+    assert paths["data"] == {
+        "etf_db": "data/etf_db/etfs.db",
+        "parquet": "data/parquet",
+        "cache": "data/cache",
+    }
+    assert "external_storage_root" not in paths

@@ -17,6 +17,7 @@ $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $projectRoot = $scriptDir
 $venvDir = Join-Path $projectRoot ".venv"
 $activateScript = Join-Path $venvDir "Scripts\Activate.ps1"
+$venvPython = Join-Path $venvDir "Scripts\python.exe"
 $requirementsFile = Join-Path $projectRoot "requirements.txt"
 $profileScript = Join-Path $projectRoot "profile.ps1"
 $pwshCheckFile = Join-Path $venvDir ".last_pwsh_check"
@@ -370,7 +371,7 @@ if ($skipCheck) {
 
 # Check if pip is available
 try {
-    $pipVersion = pip --version 2>$null
+    $pipVersion = & $venvPython -m pip --version 2>$null
     if (-not $?) {
         Write-Error "pip not found in virtual environment"
         exit 1
@@ -382,7 +383,7 @@ try {
 
 # Get current installed packages and their versions
 $currentPackages = @{}
-pip freeze | ForEach-Object {
+& $venvPython -m pip freeze | ForEach-Object {
     $parts = $_ -split '=='
     if ($parts.Count -eq 2) {
         $currentPackages[$parts[0].ToLower()] = $parts[1]
@@ -415,7 +416,7 @@ $requiredPackages.GetEnumerator() | ForEach-Object {
 # Install/upgrade if needed
 if ($mismatches.Count -gt 0) {
     Write-Host "Installing/updating packages..." -ForegroundColor Cyan
-    pip install -r $requirementsFile
+    & $venvPython -m pip install -r $requirementsFile
     
     if (-not $?) {
         Write-Error "Failed to install packages from requirements.txt"
@@ -430,7 +431,7 @@ if ($mismatches.Count -gt 0) {
 Write-Host "Installing package in editable mode..." -ForegroundColor Cyan
 Push-Location $projectRoot
 try {
-    $output = pip install -e . 2>&1
+    $output = & $venvPython -m pip install -e . 2>&1
     if ($LASTEXITCODE -eq 0) {
         Write-Host "OK: Package entry points registered" -ForegroundColor Green
     } else {

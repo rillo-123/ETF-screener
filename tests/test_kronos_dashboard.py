@@ -155,7 +155,19 @@ def test_kronos_starts_one_bounded_job(monkeypatch, tmp_path):
     assert "--dslx" in command and "--prices" in command
     assert "--benchmark-summary" in command
     assert "--calibration-summary" not in command
-    assert client.get("/api/kronos/status").json()["active"] is True
+    status = client.get("/api/kronos/status").json()
+    assert status["active"] is True
+    assert status["scan_progress"] is None
+    log = tmp_path / "runs" / f"{first.json()['run_id']}.log"
+    for marker, expected in [
+        ("screening 25/50", {"phase": "screening", "completed": 25, "total": 50}),
+        ("loading", {"phase": "loading", "completed": None, "total": None}),
+        ("scoring 1/3", {"phase": "scoring", "completed": 1, "total": 3}),
+        ("saving", {"phase": "saving", "completed": None, "total": None}),
+    ]:
+        with log.open("a", encoding="utf-8") as handle:
+            handle.write(f"KRONOS_PROGRESS {marker}\n")
+        assert client.get("/api/kronos/status").json()["scan_progress"] == expected
     assert client.post("/api/kronos/run", json=payload).status_code == 409
     assert client.post("/api/kronos/cancel").json()["cancelled"] is True
     assert process.terminated

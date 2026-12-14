@@ -1,9 +1,11 @@
 import json
 import threading
-from datetime import date, timedelta
+import time
+from datetime import date, datetime, timedelta, timezone
 from concurrent.futures import Future
 
 import pandas as pd
+import pytest
 
 from ETF_screener import market_data_service
 from ETF_screener.database import ETFDatabase
@@ -15,6 +17,60 @@ from ETF_screener.market_data_service import (
     filter_low_vitality_nasdaq_tickers,
 )
 from ETF_screener.storage import ParquetStorage
+
+
+def test_local_mode_refresh_reads_and_writes_database_only(tmp_path, monkeypatch):
+    class UnexpectedParquetAccess:
+        def load_etf_data(self, _ticker):
+            raise AssertionError("Local refresh must read the database")
+
+        def save_etf_data(self, _frame, _ticker):
+            raise AssertionError("Local refresh must not write Parquet")
+
+    monkeypatch.setattr(
+        market_data_service, "get_paths", lambda: {"storage_mode": "local"}
+    )
+    monkeypatch.setattr(
+        market_data_service, "ParquetStorage", UnexpectedParquetAccess
+    )
+    refresher = MarketDataRefresher(
+        db_path=str(tmp_path / "etfs.db"), fetcher=object()
+    )
+    frame = pd.DataFrame(
+        {
+            "Date": pd.to_datetime(["2026-11-13"]),
+            "Open": [10.0],
+            "High": [11.0],
+            "Low": [9.0],
+            "Close": [10.5],
+            "Volume": [100000],
+        }
+    )
+
+    refresher._save_price_frame(frame, "AAA")
+    loaded = refresher._load_existing_price_frame("AAA")
+
+    assert refresher.db_only
+    assert loaded["Date"].max() == pd.Timestamp("2026-11-13")
+    assert loaded["Close"].iloc[-1] == 10.5
+
+
+def test_external_save_failure_does_not_mark_database_ticker_current(tmp_path):
+    class DisconnectedStorage:
+        def save_etf_data(self, _frame, _ticker):
+            raise OSError(433, "A device which does not exist was specified")
+
+    db_path = tmp_path / "etfs.db"
+    refresher = MarketDataRefresher(
+        db_path=str(db_path), storage=DisconnectedStorage(), fetcher=object(),
+    )
+    frame = pd.DataFrame({
+        "Date": pd.to_datetime(["2026-12-01"]), "Open": [10.0],
+        "High": [11.0], "Low": [9.0], "Close": [10.5], "Volume": [100000],
+    })
+    with pytest.raises(OSError):
+        refresher._save_price_frame(frame, "AAA")
+    assert "AAA" not in refresher.db.get_ticker_latest_dates()
 
 
 def test_nasdaq_focus_is_refresh_priority_not_universe(monkeypatch, tmp_path):
@@ -894,6 +950,195 @@ def test_market_data_refresher_quarantines_empty_responses_before_blacklisting(
     assert fetcher.calls == 1
 
 
+def test_failure_callback_can_stop_a_run_of_empty_provider_responses(tmp_path):
+    etfs_path = tmp_path / "nasdaq.json"
+    etfs_path.write_text(
+        json.dumps({f"SYM{n}": {"status": "active"} for n in range(30)}),
+        encoding="utf-8",
+    )
+    blacklist_path = tmp_path / "blacklist.json"
+    blacklist_path.write_text("{}", encoding="utf-8")
+
+    class EmptyFetcher:
+        calls = 0
+
+        def fetch_historical_data(self, symbol, days=365, start_date=None, end_date=None, cancel_event=None):
+            del symbol, days, start_date, end_date
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("cancelled")
+            self.calls += 1
+            time.sleep(0.01)
+            return pd.DataFrame()
+
+    fetcher = EmptyFetcher()
+    stop = threading.Event()
+    failures = []
+
+    def on_failure(ticker, exc):
+        failures.append((ticker, str(exc)))
+        if len(failures) == 3:
+            stop.set()
+
+    refresher = MarketDataRefresher(
+        db_path=str(tmp_path / "etfs.db"),
+        etfs_file=str(etfs_path),
+        blacklist_file=str(blacklist_path),
+        fetcher=fetcher,
+        storage=ParquetStorage(data_dir=str(tmp_path / "parquet")),
+    )
+    result = refresher.refresh_market_data(
+        max_workers=1,
+        rebuild_shortlist=False,
+        cancel_event=stop,
+        on_ticker_failed=on_failure,
+    )
+
+    assert result["cancelled"] is True
+    assert result["failed"] >= 3
+    assert len(failures) >= 3
+    assert fetcher.calls < 30
+
+
+def test_request_budget_advances_through_nasdaq_catalogue(tmp_path):
+    etfs_path = tmp_path / "nasdaq.json"
+    etfs_path.write_text(
+        json.dumps({symbol: {"status": "active"} for symbol in ("AAA", "BBB", "CCC")}),
+        encoding="utf-8",
+    )
+    blacklist_path = tmp_path / "blacklist.json"
+    blacklist_path.write_text("{}", encoding="utf-8")
+    calls = []
+
+    class Fetcher:
+        def fetch_historical_data(self, symbol, **kwargs):
+            calls.append(symbol)
+            return pd.DataFrame(
+                {
+                    "Date": [pd.Timestamp(date.today())],
+                    "Open": [10.0], "High": [11.0], "Low": [9.0],
+                    "Close": [10.5], "Volume": [100_000],
+                }
+            )
+
+    refresher = MarketDataRefresher(
+        db_path=str(tmp_path / "etfs.db"),
+        etfs_file=str(etfs_path),
+        blacklist_file=str(blacklist_path),
+        fetcher=Fetcher(),
+        storage=ParquetStorage(data_dir=str(tmp_path / "parquet")),
+    )
+    remaining = []
+    for _ in range(3):
+        result = refresher.refresh_market_data(
+            max_workers=1, max_tickers=1, rebuild_shortlist=False,
+        )
+        assert result["requested"] == 1
+        assert result["refreshed"] == 1
+        remaining.append(result["remaining_tickers"])
+
+    assert remaining == [2, 1, 0]
+    assert set(calls) == {"AAA", "BBB", "CCC"}
+
+
+def test_empty_delta_does_not_count_as_refreshed(tmp_path):
+    etfs_path = tmp_path / "nasdaq.json"
+    etfs_path.write_text(json.dumps({"AAA": {"status": "active"}}), encoding="utf-8")
+    blacklist_path = tmp_path / "blacklist.json"
+    blacklist_path.write_text("{}", encoding="utf-8")
+    stale_day = MarketDataRefresher._expected_market_day() - timedelta(days=7)
+    db = ETFDatabase(db_path=str(tmp_path / "etfs.db"))
+    db.insert_dataframe(
+        pd.DataFrame(
+            {
+                "Date": [pd.Timestamp(stale_day)],
+                "Open": [10.0], "High": [11.0], "Low": [9.0],
+                "Close": [10.5], "Volume": [100_000],
+            }
+        ),
+        "AAA",
+    )
+    db.close()
+
+    class EmptyFetcher:
+        def fetch_historical_data(self, symbol, **kwargs):
+            return pd.DataFrame()
+
+    refresher = MarketDataRefresher(
+        db_path=str(tmp_path / "etfs.db"),
+        etfs_file=str(etfs_path),
+        blacklist_file=str(blacklist_path),
+        fetcher=EmptyFetcher(),
+        storage=ParquetStorage(data_dir=str(tmp_path / "parquet")),
+    )
+    result = refresher.refresh_market_data(
+        max_workers=1, rebuild_shortlist=False,
+    )
+
+    assert result["failed"] == 1
+    assert result["refreshed"] == 0
+    assert refresher.db.get_ticker_latest_dates()["AAA"] == stale_day.isoformat()
+
+
+def test_partial_history_is_quarantined_without_delisting(tmp_path):
+    etfs_path = tmp_path / "nasdaq.json"
+    etfs_path.write_text(json.dumps({"AAA": {"status": "active"}}), encoding="utf-8")
+    blacklist_path = tmp_path / "blacklist.json"
+    blacklist_path.write_text("{}", encoding="utf-8")
+    session = MarketDataRefresher._expected_market_day()
+    old_day = session - timedelta(days=7)
+    partial_day = session - timedelta(days=2)
+    db = ETFDatabase(db_path=str(tmp_path / "etfs.db"))
+    db.insert_dataframe(
+        pd.DataFrame(
+            {
+                "Date": [pd.Timestamp(old_day)],
+                "Open": [10.0], "High": [11.0], "Low": [9.0],
+                "Close": [10.5], "Volume": [100_000],
+            }
+        ),
+        "AAA",
+    )
+    db.close()
+
+    class PartialFetcher:
+        def fetch_historical_data(self, symbol, **kwargs):
+            return pd.DataFrame(
+                {
+                    "Date": [pd.Timestamp(partial_day)],
+                    "Open": [11.0], "High": [12.0], "Low": [10.0],
+                    "Close": [11.5], "Volume": [120_000],
+                }
+            )
+
+    refresher = MarketDataRefresher(
+        db_path=str(tmp_path / "etfs.db"),
+        etfs_file=str(etfs_path),
+        blacklist_file=str(blacklist_path),
+        fetcher=PartialFetcher(),
+        storage=ParquetStorage(data_dir=str(tmp_path / "parquet")),
+    )
+    result = refresher.refresh_market_data(
+        max_workers=1, stale_after_days=0, rebuild_shortlist=False
+    )
+    missing = refresher.delisting_tracker.load_missing_state()
+
+    assert result["refreshed"] == 1
+    assert result["partial_tickers"] == 1
+    assert result["failed"] == 0
+    assert missing["AAA"]["promotable"] is False
+    assert missing["AAA"]["retry_after_session"] > session.isoformat()
+    assert refresher.db.get_ticker_latest_dates()["AAA"] == partial_day.isoformat()
+
+    retry = refresher.refresh_market_data(
+        max_workers=1, stale_after_days=0, rebuild_shortlist=False
+    )
+    assert retry["requested"] == 0
+    assert retry["deferred_missing"] == 1
+    assert refresher.delisting_tracker.promote_aged_missing(
+        threshold_days=14, today=date.today() + timedelta(days=20)
+    ) == []
+
+
 def test_market_data_refresh_prunes_rolling_window_when_already_fresh(tmp_path):
     db_path = tmp_path / "etfs.db"
     etfs_path = tmp_path / "xetra.json"
@@ -1030,3 +1275,93 @@ def test_history_download_refreshes_fresh_ticker_and_preserves_older_prices(tmp_
     assert any("1/1 tickers processed" in item["detail"] for item in progress)
     assert progress[-1]["pct"] == 100
     assert progress[-1]["active"] is False
+
+
+def test_completed_session_skips_current_tickers_and_caps_fetch_window(tmp_path):
+    session = date(2026, 12, 1)
+    tickers = tmp_path / "nasdaq.json"
+    tickers.write_text(
+        json.dumps({"AAA": {"status": "active"}, "BBB": {"status": "active"}}),
+        encoding="utf-8",
+    )
+    db_path = tmp_path / "prices.db"
+    db = ETFDatabase(db_path=str(db_path))
+    for symbol, day in (("AAA", session), ("BBB", session - timedelta(days=1))):
+        db.insert_dataframe(pd.DataFrame({
+            "Date": [pd.Timestamp(day)], "Open": [10.0], "High": [11.0],
+            "Low": [9.0], "Close": [10.5], "Volume": [100_000],
+        }), symbol)
+    db.close()
+    calls = []
+
+    class Fetcher:
+        def fetch_historical_data(self, symbol, **kwargs):
+            calls.append((symbol, kwargs))
+            return pd.DataFrame({
+                "Date": [pd.Timestamp(session)], "Open": [11.0], "High": [12.0],
+                "Low": [10.0], "Close": [11.5], "Volume": [120_000],
+            })
+
+    refresher = MarketDataRefresher(
+        db_path=str(db_path), etfs_file=str(tickers), fetcher=Fetcher(),
+        storage=ParquetStorage(data_dir=str(tmp_path / "parquet")),
+        blacklist_file=str(tmp_path / "blacklist.json"),
+    )
+    result = refresher.refresh_market_data(
+        max_workers=1, stale_after_days=0, rebuild_shortlist=False,
+        expected_market_day=session,
+    )
+    assert result["requested"] == 1
+    assert result["failed"] == 0
+    assert [symbol for symbol, _ in calls] == ["BBB"]
+    assert calls[0][1]["end_date"].date() == date(2026, 12, 2)
+    assert calls[0][1]["end_date"].hour == 0
+
+
+def test_post_close_refresh_rechecks_candles_saved_before_cutoff(tmp_path):
+    session = date(2026, 12, 1)
+    tickers = tmp_path / "nasdaq.json"
+    tickers.write_text(
+        json.dumps({"AAA": {"status": "active"}, "BBB": {"status": "active"}}),
+        encoding="utf-8",
+    )
+    db_path = tmp_path / "prices.db"
+    db = ETFDatabase(db_path=str(db_path))
+    frame = pd.DataFrame({
+        "Date": [pd.Timestamp(session)], "Open": [10.0], "High": [11.0],
+        "Low": [9.0], "Close": [10.5], "Volume": [100_000],
+    })
+    for symbol in ("AAA", "BBB"):
+        db.insert_dataframe(frame, symbol)
+    connection = db._get_connection()
+    connection.execute(
+        "UPDATE etf_data SET last_written_at = ? WHERE ticker = ?",
+        ("2026-12-01 20:00:00", "AAA"),
+    )
+    connection.execute(
+        "UPDATE etf_data SET last_written_at = ? WHERE ticker = ?",
+        ("2026-12-01 23:00:00", "BBB"),
+    )
+    connection.commit()
+    db.close()
+    calls = []
+
+    class Fetcher:
+        def fetch_historical_data(self, symbol, **kwargs):
+            calls.append((symbol, kwargs))
+            return frame
+
+    refresher = MarketDataRefresher(
+        db_path=str(db_path), etfs_file=str(tickers), fetcher=Fetcher(),
+        storage=ParquetStorage(data_dir=str(tmp_path / "parquet")),
+        blacklist_file=str(tmp_path / "blacklist.json"),
+    )
+    result = refresher.refresh_market_data(
+        max_workers=1, stale_after_days=0, rebuild_shortlist=False,
+        expected_market_day=session,
+        recheck_before=datetime(2026, 12, 1, 21, 45, tzinfo=timezone.utc),
+    )
+    assert result["requested"] == 1
+    assert result["failed"] == 0
+    assert [symbol for symbol, _ in calls] == ["AAA"]
+    assert calls[0][1]["start_date"] == session

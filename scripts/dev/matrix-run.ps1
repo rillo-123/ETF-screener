@@ -1,3 +1,7 @@
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$testRunner = Join-Path $repoRoot 'scripts\run_all_tests.ps1'
+$logsRoot = Join-Path $repoRoot 'logs'
+
 $tests = @(
   '-Help',
   '',
@@ -18,9 +22,8 @@ $tests = @(
 $rows = @()
 $fails = @()
 foreach ($args in $tests) {
-  $cmd = if ([string]::IsNullOrWhiteSpace($args)) { '.\\scripts\\run_all_tests.ps1' } else { ".\\scripts\\run_all_tests.ps1 $args" }
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
-  $out = & pwsh -NoProfile -File .\scripts\run_all_tests.ps1 @($args -split ' ') 2>&1 | Out-String
+  $out = & pwsh -NoProfile -File $testRunner @($args -split ' ') 2>&1 | Out-String
   $code = $LASTEXITCODE
   $sw.Stop()
 
@@ -45,4 +48,4 @@ if ($fails.Count -gt 0) {
 }
 
 Write-Host "`nNewest logs:"
-Get-ChildItem .\logs -File -Recurse | Sort-Object LastWriteTime -Descending | Select-Object -First 5 Name,LastWriteTime | Format-Table -AutoSize | Out-String -Width 300 | Write-Host
+Get-ChildItem $logsRoot -File -Recurse | Sort-Object LastWriteTime -Descending | Select-Object -First 5 Name,LastWriteTime | Format-Table -AutoSize | Out-String -Width 300 | Write-Host

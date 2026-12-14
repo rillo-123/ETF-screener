@@ -2,6 +2,12 @@
 
 Technical analysis tool for identifying swing trading opportunities in large XETRA ETFs using Finnhub API.
 
+For a machine-readable map of important files, see `repo_index.json`. Its paths
+are relative to the repository root.
+
+For ongoing work, use `tasks.md` for objectives and completion checks and
+`diary.md` for dated updates and resume points. Earlier notes are in `progress.md`.
+
 ## Features
 
 - 📊 **Finnhub Integration** - Fetch real-time and historical XETRA exchange data
@@ -33,7 +39,18 @@ pip install -r requirements.txt
 
 `requirements.txt` and `pyproject.toml` are kept in sync for runtime dependencies.
 
+To rebuild a stock universe, run `python scripts/generate_universe.py nasdaq` or
+`python scripts/generate_universe.py sweden`. Use `--output PATH` to select a
+different JSON file. The Swedish command extends the existing catalog with
+First North and Spotlight symbols.
+
+For focused Nasdaq price history, use `python scripts/nasdaq_history.py prepare`
+for the initial download or `python scripts/nasdaq_history.py top-up` for
+completed-session updates. Each action has its own `--help` options.
+
 ### Kronos Small (local research model)
+
+For every control and result column, see the [Kronos Research GUI guide](reference/kronos-gui.md).
 
 Kronos Small is installed separately from the screener's runtime dependencies.
 Start the server with `.\run.ps1`, open `http://127.0.0.1:5000` in a browser,
@@ -41,19 +58,40 @@ then select **Kronos Research**. Choose a market, scan size, minimum daily
 turnover and price, minimum recent volume relative to its baseline, minimum
 20-session return, minimum daily range, maximum 20-session drawdown, net profit
 target, trading sessions, and model paths. Click
-**Find stocks with Kronos**; no ticker entry is needed. The tab selects recent,
-liquid histories with active volume and daily movement, positive 20-session
-returns, a close above the 20-session average, and bounded recent drawdown.
+**Find next-open candidates**; no ticker entry is needed. The tab selects recent,
+liquid histories with active volume and daily movement, positive 20- and
+50-session returns, a close above the 20-session average, a 20-session average
+above a rising 50-session average, and bounded recent drawdown. Histories with
+an adjacent 5× price-scale break in the model context are excluded.
 Kronos ranks that subset. Relative volume compares the median of the latest
 five sessions with the preceding 55; drawdown is the largest close-to-close
 drop from a prior peak in the latest 20 sessions. The default scan scores 10
 symbols with eight model paths each; larger runs can take several minutes. An
-optional DSLX file adds a comparison flag. The ranked table has a trend gauge
-for the actual 20-session return on a fixed −50% to +50% scale. Larger moves
-fill the bar; recent drawdown remains a separate column. The tab shows progress,
+optional DSLX file adds a comparison flag. **Validate probabilities for these
+settings** runs a dated historical backtest using the same candidate rules,
+enters at the next actual open, and checks two separate outcomes: whether a
+sale at the close of session `n` has a positive net return after trading friction,
+and whether the net `p`% target is touched at any time through session `n`.
+Each outcome has its own model path score and calibration. Its later-date holdout
+must improve the Brier score over a constant-rate baseline by at least 5%
+before a subsequent scan shows an estimate and 95% date-bootstrap range.
+The minimum probability of profit control filters validated deadline-profit
+estimates; the default is 50%. It does not turn an unvalidated raw score into a
+probability. Validation is specific to the market, target, horizon, path count,
+and candidate settings, and can take many minutes. If validation fails or is
+unavailable, the table shows no probability. Historical selection uses the
+current ticker catalogue, so delisted stocks missing from it can bias the
+estimate. A target touch does not guarantee a sell fill. When the stock-specific
+profit model fails validation, the tab shows the held-out cohort's observed
+deadline-profit frequency as a group benchmark, never as a per-stock forecast.
+The ranked table has a trend gauge for the actual 20-session return on a fixed
+−50% to +50% scale. Larger moves
+fill the bar; 50-session return and recent drawdown are separate columns. The
+tab shows progress,
 saved runs, CSV download, and a stop button. Results are stored in
-`data/kronos/dashboard-runs`. Raw path scores are research output, not
-calibrated probabilities.
+`data/kronos/dashboard-runs`; validation studies are stored in
+`data/kronos/calibration-runs`. Raw path scores remain research output, not
+probabilities.
 
 The official source is in `data/kronos/source`, and the model and matching
 tokenizer are in `data/kronos/models`. These downloaded files are ignored by Git.
@@ -89,18 +127,22 @@ To score local stock histories and compare against DSLX, run the research CLI:
 
 Each output directory contains `observations.csv` and `summary.json`. The CLI
 uses only candles available on each signal date, enters at the next actual open,
-and counts a net target touch within the following trading sessions. It reserves
+and records both net profit at the session `n` close and a net target touch
+within the following trading sessions. It reserves
 the later signal dates for evaluation and excludes training observations whose
 outcome deadline reaches that period. A calibration is available only when the
 historical sample is large enough and improves the holdout Brier score over a
 constant-rate baseline. This is an initial check, not proof of future accuracy.
-`raw_score` is a fraction of sampled model paths, not a calibrated probability.
+`raw_score` and `raw_profit_score` are fractions of sampled model paths, not
+calibrated probabilities.
 Use `score` with the same options and a new output path
 to rank the latest snapshots; `--calibration-summary` can supply an eligible
 historical summary for probability estimates. Live future timestamps currently
 use weekdays, so exchange holidays need a calendar before production use.
 Use `--reuse-observations PATH_TO_CSV` in `backtest` mode to compare another
 DSLX file against the same saved Kronos paths without rerunning the model.
+Reused observations recheck target outcomes and data quality against the current
+local histories.
 
 ### Root Entry Scripts
 
@@ -115,17 +157,18 @@ The main PowerShell entry surface is the root `run.ps1` frontend. It routes into
 .\run.ps1 -MovieScan -TickerFilter '%ETF%'
 .\run.ps1 -Backtest -Entry "(ema_10 -gt ema_30)" -Exit "(rsi_14 -gt 75)"
 .\run.ps1 -FilteredPlots EXS1.DE EUNG.DE -Lookback 20
-.\update-devtools.ps1
-.\workflow_milestone.ps1
-.\workflow_update_plan_progress.ps1
+.\run_dashboard.ps1
+.\run_all_tests.ps1
+.\refresh-nasdaq.ps1
+.\run-kronos-scan.ps1
+.\run-kronos-follow-through.ps1
 ```
 
 `.\run.ps1` starts the dashboard server at `http://127.0.0.1:5000`; open that
 address in a browser. `.\run.ps1 -Screener` starts the same server and prints a
 link to the Screener tab. The launcher does not open a browser automatically.
 The underlying launcher implementations live under `scripts/`.
-Use `.\update-devtools.ps1` to install or upgrade stable VS Code or VS Code Insiders, refresh the matching CLI extensions, and update `pwsh` when winget can manage it. Add `-ForceUpdate` if you want it to push through updatable packages and prompt for elevation when needed.
-Use `.\workflow_milestone.ps1` for the full test/fix/commit flow, and `.\workflow_update_plan_progress.ps1` when you want to stamp the root `plan.md`, prepend notes into the companion `plan/` files, and add a fresh progress entry together.
+Less frequent tools live in `scripts/`, including `scripts/update-devtools.ps1`, `scripts/workflow_milestone.ps1`, and `scripts/workflow_update_plan_progress.ps1`. The root `run.ps1` also routes discovery, backtests, churn, plots, and vulture checks to their implementations there.
 
 ### ETF Fund Finder (free Yahoo-powered MVP)
 
@@ -142,9 +185,20 @@ In this repo, "set the milestone" means:
 3. Fix remaining bugs until all checks pass.
 4. Commit and push the finished checkpoint.
 
-`.\workflow_milestone.ps1` is the standard publish/checkpoint command for that flow. It updates the docs, runs the gate, attempts light automatic cleanup, and commits/pushes only when the repo is green.
+`.\scripts\workflow_milestone.ps1` is the publish/checkpoint command for that flow. It updates the docs, runs the gate, attempts light automatic cleanup, and commits/pushes only when the repo is green.
 
 ### Market-data providers
+
+For a small, read-only check of large Nasdaq stocks, run
+`scripts/get-big-stocks.ps1`. It prints the latest daily close and volume for
+GOOGL, MSFT, AAPL, AMZN, NVDA, and META. Add `-CsvPath data/big-stocks.csv` to
+save the returned daily rows, or pass `-Symbols GOOGL,MSFT` to narrow the list.
+By default it reads saved local prices without contacting Yahoo. Add `-Live` to
+try the same Yahoo connection as the screener; if Yahoo returns no data, it falls
+back to the saved prices. Output and CSV rows show `source=live` or
+`source=cached` and the market date. The `-Live` summary reports how many Yahoo
+requests actually succeeded, and exits with code 2 if any did not. It does not
+refresh the screener database.
 
 Yahoo remains the default and requires no credentials. The refresh service,
 dashboard, cache-miss helpers, and shared CLI fetch paths construct providers
@@ -367,10 +421,114 @@ Choose based on your workflow:
 
 ### Automated Refresh
 
+#### Unattended Kronos scan after Nasdaq
+
+For a full manual Nasdaq refresh from the repository root, run
+`.\refresh-nasdaq.ps1`. It uses `config/logon-refresh.json` and starts the
+configured Kronos scan after a completed refresh. The interactive launcher
+shows a progress bar and a text update every 25 processed tickers, then shows
+progress for the follow-up scan.
+The refresh queues only tickers missing the latest completed Nasdaq session.
+Before 16:45 New York time, today's session is still considered incomplete;
+its in-progress candle is excluded from manual and scheduled refreshes.
+
+The database refresh launcher runs a Kronos score scan after a Nasdaq refresh
+finishes. Tickers for which Yahoo returns no data are recorded as failures in the
+refresh summary, but they do not prevent this scan when the remaining refresh
+completed. A deferred or interrupted refresh does not start Kronos. The scheduled
+scan uses `config/kronos-scan.json`; set `enabled` to `false` to turn it off.
+For a one-off Kronos scan, `run-kronos-scan.ps1` accepts each setting in that
+JSON as a PowerShell parameter. Supplied values override the JSON for that run
+without changing the file. For example:
+
+```powershell
+.\run-kronos-scan.ps1 -ProfitPct 10 -Days 45 -MaxCsvTickers 20
+```
+
+This writes `latest-max-csv-tickers-20-profit-pct-10-days-45.csv` (and matching
+qualified CSV and summary JSON) under `data/kronos/automated-runs/`. A run with
+no overrides keeps the `latest.csv` name. Use `-PublishRun <dated-run-directory>`
+to retry publication from saved results without forecasting again.
+After the evening refresh and Kronos scan, the configured Nasdaq DSLX screen
+runs on the saved prices without starting a second database refresh.
+The 23:00 evening task now finishes the eligible Nasdaq session in one run;
+the 100-ticker request limit remains for idle and recovery-probe checks. The
+no-data circuit breaker still stops a run if the provider repeatedly fails.
+Transient Yahoo connection and timeout errors get up to three attempts, with
+2- and 4-second delays before retries. Missing-price responses and rate limits
+retain their separate handling. The refresh log prints the first ten ticker
+failures and every hundredth failure with its exception type and message.
+The launcher waits up to 155 seconds for the configured external price drive
+to become ready at startup. If that drive disconnects during a refresh, the
+worker stops promptly. Parquet is saved before SQLite marks a ticker current.
+After an interrupted write, `scripts/repair-external-price-history.py` audits
+Nasdaq Parquet dates against SQLite; pass `--apply` to merge newer local rows
+into lagging Parquet files while keeping older Parquet history.
+Before that full run, the evening worker asks Windows to stay awake, waits
+`wake_settle_seconds` (30 seconds by default), and checks that both configured
+`probe_symbols` return bars for the latest eligible Nasdaq session. It retries
+up to `readiness_attempts` (4) with `readiness_retry_seconds` (45) between
+attempts. If Yahoo is still unavailable, it logs the failure and defers the
+refresh and Kronos scan. These settings are in `config/logon-refresh.json`.
+Its `max_20d_return_pct` is set to 25, excluding stocks already up more than
+25% over the last 20 sessions before model scoring. Change that value or pass
+`--max-20d-return-pct` for a one-off scan.
+
+The scan writes a dated `observations.csv` and `summary.json` under
+`data/kronos/automated-runs/`, plus `qualified.csv`. It atomically updates
+`latest.csv`, `latest-qualified.csv`, and `latest-summary.json` only after a
+successful run. `qualified.csv` applies the minimum validated probability of
+profit when one exists; otherwise it includes all raw-score rows, as the GUI
+does. These CSVs use local price history and can be inspected when you return.
+`data/kronos/automated-runs/investing.csv` contains the published tickers in a
+single `Symbol` column for Investing.com's watchlist CSV import. It is refreshed
+with each successful default scan; named scans publish `investing-<label>.csv`.
+Score runs also place a `valuation_assessment` column after `signal_date`.
+Only the ten highest `raw_score` rows are assessed using current Yahoo
+fundamentals; other rows are blank. The dated run saves the fetched metrics
+and any provider errors in `valuation-snapshot.json`. These conservative
+labels are screening cues, not intrinsic-value estimates.
+Completed unattended and dashboard score runs also accumulate in
+`data/kronos/history.parquet`. Each observation keeps its run ID, source,
+completion time, signal date, raw scores, and the settings used for that run.
+Importing the same saved run again does not duplicate its rows. Existing saved
+runs can be imported again with `python -m ETF_screener.kronos_history` (with
+`PYTHONPATH=src`). This is a forecast record; future realized outcomes are not
+filled in automatically.
+The script reads the configured parquet store, including an external store in
+`config/paths.local.json`, so it sees the histories just updated by the refresh.
+When a matching historical validation exists, the scan attaches its validated
+estimates automatically; `--no-auto-calibration` disables that lookup.
+
+Run the saved scan settings with one PowerShell command:
+
+```powershell
+.\run-kronos-scan.ps1
+```
+
+This runs the configured scan with the project virtual environment. For a
+one-off override, call the Python entry point directly:
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path .\src).Path
+.\.venv\Scripts\python.exe scripts\run-kronos-scan.py --max-stocks 50 --paths 16 --profit-pct 20 --days 20
+```
+
+Run `scripts\run-kronos-scan.py --help` for every candidate filter, model,
+market, DSLX, calibration, and output parameter. A manual run does not refresh
+market data first. The scheduled launcher records scan progress and failures in
+its database refresh log.
+
+
 The Issue-023 continuous runner refreshes the configured universes, evaluates the
 explicitly listed DSLX jobs, and atomically publishes the newest-date matches to
 `data/continuous/latest_matches.csv`. Configure it in
 `config/continuous_runner.json`.
+
+The checked-in service configuration refreshes Nasdaq only. It uses the same
+incremental 180-day, two-worker refresh settings as the dashboard's manual
+refresh path, so already-current symbols are skipped instead of being fetched
+again. Xetra and Sweden remain available through their manual refresh paths.
 
 The configuration's `mode` is used when no mode flag is supplied. Command-line
 `--once` or `--continuous` explicitly overrides it. Runner logs rotate at the
@@ -395,8 +553,10 @@ a header-only file.
 
 For Windows, run `src/ETF_screener/scripts/setup-auto-refresh-task.ps1` as an
 administrator. It installs an idempotent, hidden, at-logon Task Scheduler entry
-with overlapping instances disabled. This is the supported service-like setup
-and has no additional Python dependency.
+for the signed-in user with overlapping instances disabled. The task uses the
+existing interactive session, so Windows Hello PIN sign-ins work without a
+stored account password. It runs only while that user is signed in. This is the
+supported service-like setup and has no additional Python dependency.
 
 A true Windows Service can host the same command with a service wrapper such as
 WinSW or NSSM:
@@ -418,7 +578,88 @@ To start the quiet refresh worker manually in the background, run:
 scripts\run-background-refresh.bat
 ```
 
-It uses the project virtual environment, refreshes Xetra, Sweden, and Nasdaq data, and prunes market-data rows older than 365 days. Progress is written to `logs\startup-refresh.log`.
+It uses the project virtual environment and runs one cycle from
+`config\continuous_runner.json` (Nasdaq only by default). Progress is written to
+`logs\startup-refresh.log`.
+
+To update the selected market data once at each Windows logon,
+install the separate current-user Startup entry:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-logon-database-refresh.ps1
+```
+
+This runs an incremental yfinance refresh with two workers and writes progress
+to `logs\logon-database-refresh.log`. It skips a second launch while one is
+already running. Run `scripts\logon-database-refresh.bat` to start the same
+refresh manually. To disable the logon job, remove `ETF Screener Database
+Refresh.lnk` from your Windows Startup folder.
+
+To also check for new daily data while the signed-in computer is idle, install
+the current-user scheduled task:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-idle-database-refresh.ps1
+```
+
+Windows checks every 30 minutes when idle and network access is available.
+The task will not wake a sleeping computer. The logon and idle workers share a
+record of which market sessions they have checked. They estimate availability
+using weekday closing times plus a 45-minute buffer in each market's time zone.
+Exchange holidays and provider delays can differ from that estimate. The latest
+idle run that did work is written to `logs\idle-database-refresh.log`. To
+disable idle checks, disable **ETF Screener Idle Database Refresh** in Task Scheduler.
+
+For evening weekday use, install the overnight profile. It refreshes at 23:00
+local time on weekdays, after Nasdaq has reached its estimated data-ready time,
+so the next evening's session is ready in advance. The selected markets are
+listed in `config/logon-refresh.json`; the current setting is Nasdaq only. Friday's
+run also prepares data for flexible weekend use. The profile removes the logon
+shortcut and disables the idle task and the older continuous runner, if present.
+After the selected market session has finished updating, the job runs the
+configured DSLX screen once and publishes its current matches:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-evening-refresh-profile.ps1
+```
+
+If the older **ETF Screener Auto-Refresh** task was installed with administrator
+rights, run this command in an Administrator PowerShell window so it can be
+disabled and stopped.
+
+This requires the computer to be signed in, connected to AC power, and able to
+wake for scheduled tasks. If a run is missed because the computer is off, the
+task waits until the next scheduled evening; it does not start a long refresh
+when you next log on. Each background run checks at most 100 Nasdaq tickers,
+paces Yahoo requests at least two seconds apart, and keeps successful updates.
+The remaining symbols stay due for later runs. Twelve consecutive no-data
+results stop the current batch early. A separate task probes AAPL and MSFT
+every two hours while Windows is idle, signed in, on AC power, and online; it
+does not wake the computer. Only if both have the latest eligible session does
+it start another bounded Nasdaq batch. Xetra and Sweden are excluded from these
+automatic jobs. You can still refresh manually from the dashboard.
+
+When Yahoo returns newer history for a ticker but no bar for the latest eligible
+session, the saved history is kept and that ticker is deferred until the next
+market session. Explicit no-data errors are deferred to the next session too.
+A missing current-session candle alone does not promote the ticker to the
+blacklist; repeated explicit no-data errors retain the existing 14-day rule.
+
+To install just the **ETF Screener Evening Database Refresh** task, use:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-idle-database-refresh.ps1 -Wake
+```
+
+The AC power plan must allow wake timers. The evening task uses the same worker
+and session record as the idle task. The latest evening invocation is recorded
+in `logs\evening-database-refresh.log`, including recent Windows resume events
+and whether Windows identified the task as the wake source. The log also records
+the network interface state, readiness attempts, and `YAHOO_DIAGNOSTIC` entries
+with the underlying provider error type when available.
+If another refresh is active, the evening task waits up to three hours, then
+checks which market sessions still need work. The refresh worker asks Windows
+to stay awake until it exits.
 
 - **`auto-refresh.ps1`**: Thin launcher for the continuous runner.
 - **`auto-refresh.bat`**: A launcher for the PowerShell script.

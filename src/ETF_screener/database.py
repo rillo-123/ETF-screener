@@ -2,6 +2,7 @@
 
 import sqlite3
 import time
+from datetime import date
 from pathlib import Path
 from typing import Optional
 
@@ -106,6 +107,7 @@ class ETFDatabase:
                 signal INTEGER DEFAULT 0,
                 revision INTEGER NOT NULL DEFAULT 0,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                last_written_at TIMESTAMP,
                 UNIQUE(ticker, date)
             )
             """)
@@ -115,6 +117,7 @@ class ETFDatabase:
             {
                 "dividends": "REAL DEFAULT 0",
                 "revision": "INTEGER NOT NULL DEFAULT 0",
+                "last_written_at": "TIMESTAMP",
             },
         )
 
@@ -225,8 +228,8 @@ class ETFDatabase:
                 """
                 INSERT INTO etf_data
                 (ticker, date, open, high, low, close, dividends, volume, ema_50, supertrend,
-                 st_upper, st_lower, signal)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 st_upper, st_lower, signal, last_written_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                 ON CONFLICT(ticker, date) DO UPDATE SET
                     open = excluded.open,
                     high = excluded.high,
@@ -239,6 +242,7 @@ class ETFDatabase:
                     st_upper = excluded.st_upper,
                     st_lower = excluded.st_lower,
                     signal = excluded.signal,
+                    last_written_at = CURRENT_TIMESTAMP,
                     revision = etf_data.revision + CASE WHEN
                         etf_data.open IS NOT excluded.open OR
                         etf_data.high IS NOT excluded.high OR
@@ -509,6 +513,16 @@ class ETFDatabase:
             for row in rows
             if (row["latest_date"] if isinstance(row, sqlite3.Row) else row[1])
         }
+
+    def get_session_write_times(self, session: date) -> dict[str, str]:
+        """Return the last write time of each ticker's bar for a session."""
+        conn = self._get_connection()
+        rows = conn.execute(
+            "SELECT ticker, COALESCE(last_written_at, created_at) "
+            "FROM etf_data WHERE date = ?",
+            (session.isoformat(),),
+        ).fetchall()
+        return {str(row[0]).upper(): str(row[1]) for row in rows if row[1]}
 
     def get_ticker_market_revisions(self) -> dict[str, str]:
         """Return a per-ticker cache revision that tracks same-date OHLCV edits."""

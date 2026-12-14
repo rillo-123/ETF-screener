@@ -26,6 +26,9 @@ RUNS = ROOT / "data" / "kronos" / "dashboard-runs"
 CALIBRATIONS = ROOT / "data" / "kronos" / "calibration-runs"
 DSLX = ROOT / "strategies" / "dslx"
 RUN_RE = re.compile(r"^[a-f0-9]{32}$")
+SCAN_PROGRESS_RE = re.compile(
+    r"KRONOS_PROGRESS (?:(screening|scoring) (\d+)/(\d+)|(loading|saving))"
+)
 
 router = APIRouter(prefix="/api/kronos", tags=["kronos"])
 _lock = Lock()
@@ -69,13 +72,28 @@ def _status_locked() -> dict:
         if log_path.exists()
         else []
     )
+    scan_progress = None
+    if _active.get("mode") == "score":
+        for line in reversed(lines):
+            match = SCAN_PROGRESS_RE.fullmatch(line)
+            if match:
+                phase, completed, total, unmeasured_phase = match.groups()
+                scan_progress = {
+                    "phase": phase or unmeasured_phase,
+                    "completed": int(completed) if completed is not None else None,
+                    "total": int(total) if total is not None else None,
+                }
+                break
     progress = next(
         (
             line
             for line in reversed(lines)
             if re.match(r"^[A-Z0-9.\-]+ \d{4}-\d{2}-\d{2}:", line)
         ),
-        lines[-1] if lines else "",
+        next(
+            (line for line in reversed(lines) if not line.startswith("KRONOS_PROGRESS ")),
+            "",
+        ),
     )
     if _active.get("mode") == "calibrate":
         selected = sum(
@@ -96,6 +114,7 @@ def _status_locked() -> dict:
         "mode": _active.get("mode", "score"),
         "exit_code": code,
         "progress": progress,
+        "scan_progress": scan_progress,
         "error": "\n".join(lines[-6:]) if code not in (None, 0) else None,
         "cancelled": bool(_active.get("cancelled")),
     }

@@ -154,8 +154,7 @@ def setup_logging(app_name: str = "ETF_screener") -> logging.Logger:
     logger = logging.getLogger(app_name)
     logger.info("Logging initialised -> %s", _log_file)
 
-    # ---- Apply log retention policy (keep only 3 most recent of each type) ----
-    cleanup_old_logs(log_dir, "debug_", max_keep=1)
+    # Timestamped debug logs are retained by scripts/cleanup-logs.ps1 at startup.
     cleanup_old_logs(log_dir, "console_", max_keep=1)
     cleanup_old_logs(log_dir, "hotlist_", max_keep=1)
     cleanup_old_logs(log_dir, "auto-refresh", max_keep=1)

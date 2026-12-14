@@ -25,7 +25,7 @@ import pandas as pd
 
 from ETF_screener.config_loader import get_paths
 from ETF_screener.dslx import (
-    CandleSeries, InsufficientHistory, _expression_names, _liquidity_clause_matches,
+    CandleSeries, InsufficientHistory, _expression_names,
     _match_pattern, parse_program,
 )
 

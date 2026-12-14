@@ -21,6 +21,7 @@ temporary strategy-specific results live only in the bounded cache directory.
 
 ```json
 {
+  "storage_mode": "external",
   "external_storage_root": "F:/ETF-screener-data",
   "data": {
     "parquet": "F:/ETF-screener-data/parquet",
@@ -42,6 +43,16 @@ access and default price-store operations check the `.etf-screener-storage`
 marker: a missing drive produces a clear connection error instead of silently
 creating an empty replacement store. Explicit custom storage paths remain usable
 for tests and maintenance.
+
+When the SSD is unavailable, set `"storage_mode": "local"` in
+`config/paths.local.json` and restart the dashboard. The scanner then uses the
+repository's SQLite database and local cache without requiring the SSD. Its
+signals reflect the latest dates already saved in the database. Refresh Universe
+can top up the local database; local mode does not write a second Parquet history.
+Avoid Download History until the SSD is connected, because long-term history
+belongs on the external drive. Set `"storage_mode": "external"` and restart
+when the SSD is connected again, then force a refresh to bring its Parquet files
+up to date even if the database is already current.
 
 ## Cache behavior
 
@@ -80,7 +91,7 @@ The refresh service, startup refresh, and nightly refresh honor the configured
 tail. The backfill is resumable:
 
 ```powershell
-.venv/Scripts/python.exe scripts/prepare_nasdaq_history.py
+.venv/Scripts/python.exe scripts/nasdaq_history.py prepare
 ```
 
 Completion and coverage are saved in `parquet/nasdaq-history-status.json` on the

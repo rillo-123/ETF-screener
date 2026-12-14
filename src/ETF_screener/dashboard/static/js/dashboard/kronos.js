@@ -3,6 +3,93 @@
 let kronosTabReady = false;
 let kronosPollTimer = null;
 let kronosActiveRunId = null;
+let kronosDisplayedRun = null;
+let kronosSortKey = "rank";
+let kronosSortDirection = "asc";
+let kronosSortHeadersReady = false;
+
+const KRONOS_SORT_COLUMNS = [
+  { key: "rank", type: "number" },
+  { key: "ticker", type: "text" },
+  { key: "signal_date", type: "text" },
+  { key: "valuation_assessment", type: "text" },
+  { key: "profit_probability", type: "number" },
+  { key: "calibrated_probability", type: "number" },
+  { key: "raw_profit_score", type: "number" },
+  { key: "raw_score", type: "number" },
+  { key: "candidate_return_20d_pct", type: "number" },
+  { key: "candidate_return_50d_pct", type: "number" },
+  { key: "candidate_volume_ratio", type: "number" },
+  { key: "candidate_drawdown_pct", type: "number" },
+  { key: "candidate_median_turnover", type: "number" },
+  { key: "candidate_atr_pct", type: "number" },
+  { key: "dslx_match", type: "text" },
+];
+
+function kronosSortValue(row, column) {
+  const value = row[column.key];
+  if (value === null || value === undefined || value === "") return null;
+  if (column.type === "number") {
+    const number = Number(value);
+    return Number.isFinite(number) ? number : null;
+  }
+  return String(value).toLowerCase();
+}
+
+function sortKronosRows(rows) {
+  const column = KRONOS_SORT_COLUMNS.find((item) => item.key === kronosSortKey);
+  return [...rows].sort((left, right) => {
+    const a = kronosSortValue(left, column);
+    const b = kronosSortValue(right, column);
+    if (a === null || b === null) return a === b ? Number(left.rank) - Number(right.rank) : (a === null ? 1 : -1);
+    const comparison = column.type === "number" ? a - b : a.localeCompare(b);
+    return comparison ? comparison * (kronosSortDirection === "asc" ? 1 : -1) : Number(left.rank) - Number(right.rank);
+  });
+}
+
+function updateKronosSortHeaders() {
+  const headers = document.getElementById("kronos-results-body").closest("table").tHead.rows[0].cells;
+  KRONOS_SORT_COLUMNS.forEach((column, index) => {
+    const active = column.key === kronosSortKey;
+    headers[index].setAttribute("aria-sort", active ? (kronosSortDirection === "asc" ? "ascending" : "descending") : "none");
+    const indicator = headers[index].querySelector("span");
+    if (indicator) indicator.textContent = active ? (kronosSortDirection === "asc" ? " ▲" : " ▼") : "";
+  });
+}
+
+function initializeKronosSortHeaders() {
+  if (kronosSortHeadersReady) return;
+  const headers = document.getElementById("kronos-results-body").closest("table").tHead.rows[0].cells;
+  KRONOS_SORT_COLUMNS.forEach((column, index) => {
+    const header = headers[index];
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "rounded px-1 py-0.5 hover:bg-cyan-100 focus:outline-none focus:ring-2 focus:ring-cyan-400";
+    button.textContent = header.textContent;
+    const indicator = document.createElement("span");
+    indicator.setAttribute("aria-hidden", "true");
+    button.appendChild(indicator);
+    header.replaceChildren(button);
+    button.addEventListener("click", () => {
+      if (kronosSortKey === column.key) {
+        kronosSortDirection = kronosSortDirection === "asc" ? "desc" : "asc";
+      } else {
+        kronosSortKey = column.key;
+        kronosSortDirection = column.type === "number" && column.key !== "rank" ? "desc" : "asc";
+      }
+      updateKronosSortHeaders();
+      if (kronosDisplayedRun) renderKronosRun(kronosDisplayedRun);
+    });
+  });
+  kronosSortHeadersReady = true;
+  updateKronosSortHeaders();
+}
+
+function openKronosTicker(ticker) {
+  showTab("screener");
+  document.getElementById("chart-card").scrollIntoView({ behavior: "smooth", block: "start" });
+  loadChart(ticker);
+}
 
 function setKronosStatus(message, isError = false) {
   const node = document.getElementById("kronos-status");
@@ -97,7 +184,19 @@ function kronosRawPathLabel(score) {
   return score === undefined || score === "" ? "—" : `${(100 * Number(score)).toFixed(1)}% of paths`;
 }
 
+function parseKronosTurnover(value) {
+  const match = String(value).trim().match(/^(\d+(?:[.,]\d+)?|[.,]\d+)\s*([kKmM]?)$/);
+  if (!match) return NaN;
+  const multiplier = match[2].toLowerCase() === "m" ? 1_000_000 :
+    match[2].toLowerCase() === "k" ? 1_000 : 1;
+  return Number(match[1].replace(",", ".")) * multiplier;
+}
+
 async function showKronosValidationForControls() {
+  if (!Number.isFinite(parseKronosTurnover(document.getElementById("kronos-min-turnover").value))) {
+    setKronosStatus("Enter turnover as a number, such as 750k or 1.5M.", true);
+    return;
+  }
   const state = await kronosJson("/api/kronos/status");
   if (state.active) return;
   const study = await kronosJson("/api/kronos/validation-status", {
@@ -126,16 +225,21 @@ async function showKronosValidationForControls() {
 async function showKronosRun(runId) {
   if (!runId) return;
   const result = await kronosJson(`/api/kronos/runs/${encodeURIComponent(runId)}`);
+  kronosDisplayedRun = result;
+  renderKronosRun(result);
+}
+
+function renderKronosRun(result) {
   const body = document.getElementById("kronos-results-body");
   body.replaceChildren();
   const threshold = Number(document.getElementById("kronos-min-probability").value) / 100;
   const hasProfitProbability = result.rows.some((row) => row.profit_probability !== undefined && row.profit_probability !== "");
-  const visibleRows = hasProfitProbability ? result.rows.filter((row) => Number(row.profit_probability) >= threshold) : result.rows;
+  const visibleRows = sortKronosRows(hasProfitProbability ? result.rows.filter((row) => Number(row.profit_probability) >= threshold) : result.rows);
   visibleRows.forEach((row) => {
     const tr = document.createElement("tr");
     tr.className = "hover:bg-cyan-50/50";
     const cells = [
-      row.rank || "", row.ticker || "", row.signal_date || "",
+      row.rank || "", row.ticker || "", row.signal_date || "", row.valuation_assessment || "—",
       kronosProbabilityLabel(row.profit_probability, row.profit_probability_low, row.profit_probability_high),
       kronosProbabilityLabel(row.calibrated_probability, row.probability_low, row.probability_high),
       kronosRawPathLabel(row.raw_profit_score),
@@ -150,9 +254,17 @@ async function showKronosRun(runId) {
     ];
     cells.forEach((value, index) => {
       const td = document.createElement("td");
-      td.className = `px-3 py-3 ${index >= 3 && index <= 12 ? "text-right font-mono" : ""}`;
-      if (index === 7) td.appendChild(kronosTrendGauge(row.candidate_return_20d_pct));
-      else td.textContent = value;
+      td.className = `px-3 py-3 ${index >= 4 && index <= 13 ? "text-right font-mono" : ""}`;
+      if (index === 8) td.appendChild(kronosTrendGauge(row.candidate_return_20d_pct));
+      else if (index === 1 && row.ticker) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "font-semibold text-cyan-800 underline decoration-cyan-300 underline-offset-2 hover:text-cyan-600 focus:outline-none focus:ring-2 focus:ring-cyan-400";
+        button.textContent = value;
+        button.title = `Open ${row.ticker} in the chart editor`;
+        button.addEventListener("click", () => openKronosTicker(row.ticker));
+        td.appendChild(button);
+      } else td.textContent = value;
       tr.appendChild(td);
     });
     body.appendChild(tr);
@@ -182,11 +294,33 @@ async function showKronosRun(runId) {
     ` No validated deadline profit probability for these settings; raw profit paths are research only.${cohortNote}`;
   const targetNote = targetValidation ? ` Target-touch estimate passed on ${targetValidation.test} later outcomes.` :
     " No validated target-touch probability; raw target paths are research only.";
+  const reused = result.summary.forecast_cache_hits;
+  const cacheNote = Number.isInteger(reused) ? ` · ${reused} forecasts reused` : "";
   document.getElementById("kronos-results-meta").textContent =
-    `${result.rows.length} scored from ${selection.eligible_count || "the selected"} eligible ${selection.market || "local"} histories · latest market date ${selection.newest_market_date || "see rows"} · profit at session ${params.days} close or net +${params.profit_pct}% touch by then · ${params.paths} paths each.${profitNote}${targetNote} 95% ranges resample historical signal dates.${excludedNote}${staleNote}`;
+    `${result.rows.length} scored from ${selection.eligible_count || "the selected"} eligible ${selection.market || "local"} histories · latest market date ${selection.newest_market_date || "see rows"} · profit at session ${params.days} close or net +${params.profit_pct}% touch by then · ${params.paths} paths each${cacheNote}.${profitNote}${targetNote} 95% ranges resample historical signal dates.${excludedNote}${staleNote}`;
   const download = document.getElementById("kronos-download");
   download.href = result.download_url;
   download.classList.remove("hidden");
+}
+
+function updateKronosScanProgress(active, progress) {
+  document.getElementById("kronos-scan-progress").classList.toggle("hidden", !active);
+  const bar = document.getElementById("kronos-scan-bar");
+  const label = document.getElementById("kronos-scan-label");
+  if (!active) return;
+  const phase = progress?.phase;
+  const completed = progress?.completed;
+  const total = progress?.total;
+  if (total > 0 && Number.isInteger(completed)) {
+    const stage = phase === "screening" ? "Screening tickers" : "Scoring candidates";
+    bar.max = total;
+    bar.value = completed;
+    label.textContent = `${stage} · ${completed} of ${total}`;
+  } else {
+    bar.removeAttribute("value");
+    label.textContent = phase === "loading" ? "Loading model and candidate data…" :
+      phase === "saving" ? "Preparing results…" : "Preparing scan…";
+  }
 }
 
 async function pollKronosStatus() {
@@ -195,6 +329,7 @@ async function pollKronosStatus() {
     document.getElementById("kronos-run").disabled = Boolean(status.active);
     document.getElementById("kronos-calibrate").disabled = Boolean(status.active);
     document.getElementById("kronos-cancel").classList.toggle("hidden", !status.active);
+    updateKronosScanProgress(status.active && status.mode === "score", status.scan_progress);
     if (status.active) {
       kronosActiveRunId = status.run_id;
       setKronosStatus(status.progress || (status.mode === "calibrate" ?
@@ -226,13 +361,12 @@ async function pollKronosStatus() {
     }
   } catch (error) {
     setKronosStatus(error.message, true);
-    if (kronosPollTimer) window.clearInterval(kronosPollTimer);
-    kronosPollTimer = null;
   }
 }
 
 async function activateKronosTab() {
   if (!kronosTabReady) {
+    initializeKronosSortHeaders();
     const options = await kronosJson("/api/kronos/options");
     const select = document.getElementById("kronos-dslx");
     fillKronosSelect(select, options.dslx_files.map((name) => ({ value: name, label: name })), "None");
@@ -268,7 +402,7 @@ function kronosPayload() {
   return {
     market: document.getElementById("kronos-market").value,
     max_stocks: Number(document.getElementById("kronos-max-stocks").value),
-    min_turnover: Number(document.getElementById("kronos-min-turnover").value),
+    min_turnover: parseKronosTurnover(document.getElementById("kronos-min-turnover").value),
     min_price: Number(document.getElementById("kronos-min-price").value),
     min_volume_ratio: Number(document.getElementById("kronos-volume-ratio").value),
     max_drawdown_pct: Number(document.getElementById("kronos-drawdown").value),
@@ -283,7 +417,7 @@ function kronosPayload() {
 
 async function startKronosJob(endpoint, message) {
   const payload = kronosPayload();
-  if (!payload.max_stocks || payload.min_turnover < 0 || !payload.min_price || payload.min_volume_ratio < 0 || payload.max_drawdown_pct < 0 || payload.min_20d_return_pct < 0 || payload.min_range_pct < 0 || !payload.profit_pct || !payload.days || !payload.paths) {
+  if (!Number.isFinite(payload.min_turnover) || !payload.max_stocks || payload.min_turnover < 0 || !payload.min_price || payload.min_volume_ratio < 0 || payload.max_drawdown_pct < 0 || payload.min_20d_return_pct < 0 || payload.min_range_pct < 0 || !payload.profit_pct || !payload.days || !payload.paths) {
     setKronosStatus("Check the scan, activity, risk, target, and path values.", true);
     return;
   }
@@ -291,14 +425,19 @@ async function startKronosJob(endpoint, message) {
   button.disabled = true;
   document.getElementById("kronos-calibrate").disabled = true;
   setKronosStatus(message);
+  updateKronosScanProgress(endpoint === "/api/kronos/run");
   try {
     const response = await kronosJson(endpoint, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
     kronosActiveRunId = response.run_id;
+    if (!kronosPollTimer) {
+      kronosPollTimer = window.setInterval(pollKronosStatus, 2000);
+    }
     await pollKronosStatus();
   } catch (error) {
+    updateKronosScanProgress(false);
     button.disabled = false;
     document.getElementById("kronos-calibrate").disabled = false;
     setKronosStatus(error.message, true);

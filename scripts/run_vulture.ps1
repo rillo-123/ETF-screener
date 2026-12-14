@@ -6,13 +6,13 @@ exclude common vendored directories, and produce a report file.
 
 Usage examples:
   # Run with default min-confidence 70
-  .\run_vulture.ps1
+  .\scripts\run_vulture.ps1
 
   # Run with custom min-confidence and open the report on completion
-  .\run_vulture.ps1 -MinConfidence 50 -Open
+  .\scripts\run_vulture.ps1 -MinConfidence 50 -Open
 
   # Pass extra vulture args
-  .\run_vulture.ps1 -ExtraArgs "--exclude static/assets/js" -OutFile my_report.txt
+  .\scripts\run_vulture.ps1 -ExtraArgs "--exclude static/assets/js" -OutFile my_report.txt
 #>
 
 Param(

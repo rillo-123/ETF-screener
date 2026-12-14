@@ -4,7 +4,30 @@ import json
 
 import pandas as pd
 
-from ETF_screener.kronos_candidates import scan_candidates
+from ETF_screener.kronos_candidates import candidate_metrics, scan_candidates
+
+
+def test_recent_gain_gate_uses_exact_trading_session_window():
+    close = [10 * 1.006 ** day for day in range(80)]
+    frame = pd.DataFrame({
+        "Date": pd.bdate_range("2026-01-01", periods=80),
+        "Open": close,
+        "High": [price + 0.5 for price in close],
+        "Low": [price - 0.5 for price in close],
+        "Close": close,
+        "Volume": [100_000] * 80,
+    })
+    settings = dict(
+        lookback=70, min_turnover=1_000_000, min_price=5,
+        min_volume_ratio=1, max_drawdown_pct=20,
+        min_20d_return_pct=0, max_20d_return_pct=1000,
+        min_range_pct=2, recent_gain_days=20,
+    )
+    accepted, _ = candidate_metrics(frame, min_recent_gain_pct=10, **settings)
+    rejected, _ = candidate_metrics(frame, min_recent_gain_pct=15, **settings)
+    assert accepted is not None
+    assert accepted["recent_gain_pct"] == round((1.006 ** 20 - 1) * 100, 4)
+    assert rejected is None
 
 
 def test_scan_candidates_filters_and_ranks_local_histories(tmp_path):
@@ -17,6 +40,8 @@ def test_scan_candidates_filters_and_ranks_local_histories(tmp_path):
             {
                 "AAA": {"status": "active", "asset_class": "SHARES"},
                 "BBB": {"status": "active", "asset_class": "SHARES"},
+                "HOT": {"status": "active", "asset_class": "SHARES"},
+                "EXP": {"status": "active", "asset_class": "SHARES"},
                 "RISK": {"status": "active", "asset_class": "SHARES"},
                 "FALL": {"status": "active", "asset_class": "SHARES"},
                 "QUIET": {"status": "active", "asset_class": "SHARES"},
@@ -57,6 +82,8 @@ def test_scan_candidates_filters_and_ranks_local_histories(tmp_path):
 
     save("AAA", "2026-11-20", 2.0, recent_volume=200_000)
     save("BBB", "2026-11-20", 5.0, recent_volume=120_000)
+    save("HOT", "2026-11-20", 5.0, recent_volume=300_000, final_close=25.0)
+    save("EXP", "2026-11-20", 5.0, recent_volume=300_000, final_close=55.0)
     save("RISK", "2026-11-20", 4.0, recent_volume=300_000, final_close=10.0)
     save("FALL", "2026-11-20", 2.0, recent_volume=400_000, final_close=18.0)
     save("QUIET", "2026-11-20", 0.1, recent_volume=500_000)
@@ -72,9 +99,11 @@ def test_scan_candidates_filters_and_ranks_local_histories(tmp_path):
         max_stocks=1,
         min_turnover=1_000_000,
         min_price=5,
+        max_price=50,
         min_volume_ratio=1,
         max_drawdown_pct=25,
         min_20d_return_pct=0,
+        max_20d_return_pct=20,
         min_range_pct=2,
     )
     assert [row["ticker"] for row in selected] == ["AAA"]
@@ -85,4 +114,8 @@ def test_scan_candidates_filters_and_ranks_local_histories(tmp_path):
     assert summary["eligible_count"] == 2
     assert summary["skipped_discontinuous_histories"] == 2
     assert summary["selected_count"] == 1
+    assert summary["max_20d_return_pct"] == 20
+    assert summary["rejection_counts"]["max_20d_return_pct"] == 1
+    assert summary["rejection_counts"]["max_price"] == 1
+    assert summary["rejection_counts"].get("missing_history", 0) == 0
     assert "30 bars" in summary["selection"]

@@ -24,24 +24,37 @@ def path_scores(
     forecasts: list[pd.DataFrame], profit_pct: float
 ) -> tuple[float, float]:
     """Fractions of generated paths touching target and profiting at deadline."""
-    if not forecasts:
+    return score_path_summaries(summarize_paths(forecasts), profit_pct)
+
+
+def summarize_paths(forecasts: list[pd.DataFrame]) -> np.ndarray:
+    """Keep the three prices needed to rescore each path for any profit target."""
+    return np.array(
+        [
+            (
+                float(path.iloc[0].open),
+                np.fmax.reduce(path.high.to_numpy(dtype=float), initial=-np.inf),
+                float(path.iloc[-1].close),
+            )
+            for path in forecasts
+        ],
+        dtype="<f8",
+    )
+
+
+def score_path_summaries(prices: np.ndarray, profit_pct: float) -> tuple[float, float]:
+    if not len(prices):
         raise ValueError("No Kronos paths were generated")
     touches = 0
     profitable_deadlines = 0
-    for forecast in forecasts:
-        entry = float(forecast.iloc[0].open)
+    for entry, high, deadline_close in prices:
         if entry <= 0 or not np.isfinite(entry):
             continue
-        touches += bool(
-            (
-                forecast.high.to_numpy(dtype=float) >= target_price(entry, profit_pct)
-            ).any()
-        )
-        deadline_close = float(forecast.iloc[-1].close)
+        touches += bool(high >= target_price(entry, profit_pct))
         profitable_deadlines += bool(
             np.isfinite(deadline_close) and net_return_pct(entry, deadline_close) > 0
         )
-    return touches / len(forecasts), profitable_deadlines / len(forecasts)
+    return touches / len(prices), profitable_deadlines / len(prices)
 
 
 def realized_outcome(

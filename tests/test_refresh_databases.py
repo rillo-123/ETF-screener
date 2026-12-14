@@ -1,0 +1,449 @@
+import importlib.util
+import json
+import sys
+import time
+from datetime import date
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "refresh-databases.py"
+
+
+def _load_worker():
+    spec = importlib.util.spec_from_file_location("refresh_databases_worker", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_storage_readiness_waits_for_usb_drive(monkeypatch, capsys):
+    worker = _load_worker()
+    attempts = []
+    sleeps = []
+
+    def paths():
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise RuntimeError("ETF Screener storage is unavailable at F:")
+        return {"data": {"etf_db": "prices.db"}}
+
+    monkeypatch.setattr(worker, "get_paths", paths)
+    monkeypatch.setattr(worker.clock_time, "sleep", sleeps.append)
+    assert worker.ready_paths()["data"]["etf_db"] == "prices.db"
+    assert sleeps == [5, 10]
+    assert "External storage is not ready" in capsys.readouterr().out
+
+
+def test_storage_readiness_retries_failed_preflight(monkeypatch):
+    worker = _load_worker()
+    attempts = []
+    waits = []
+    monkeypatch.setattr(worker, "get_paths", lambda: {"external_storage_root": "F:/prices"})
+
+    def probe(paths):
+        attempts.append(paths)
+        if len(attempts) == 1:
+            raise RuntimeError("ETF Screener storage is unavailable: write failed")
+
+    monkeypatch.setattr(worker, "verify_external_storage", probe)
+    monkeypatch.setattr(worker.clock_time, "sleep", waits.append)
+    assert worker.ready_paths() == {"external_storage_root": "F:/prices"}
+    assert len(attempts) == 2
+    assert waits == [5]
+
+
+def test_exhausted_storage_preflight_returns_retryable_exit_code(monkeypatch, capsys):
+    worker = _load_worker()
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--manual"])
+
+    def unavailable():
+        raise RuntimeError("ETF Screener storage is unavailable: read-back failed")
+
+    monkeypatch.setattr(worker, "ready_paths", unavailable)
+    assert worker.main() == 5
+    assert "External storage preflight failed" in capsys.readouterr().err
+
+
+def test_probe_checks_provider_before_starting_full_refresh(tmp_path, monkeypatch):
+    worker = _load_worker()
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "logon-refresh.json").write_text(
+        json.dumps(
+            {
+                "sources": ["nasdaq"],
+                "probe_symbols": ["AAPL", "ROKU"],
+                "no_data_streak_limit": 12,
+                "max_tickers_per_run": 100,
+                "log_every_successes": 25,
+                "keep_progress_entries": 100,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(worker, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        worker, "get_paths", lambda: {"data": {"etf_db": str(tmp_path / "etfs.db")}}
+    )
+    monkeypatch.setattr(
+        worker, "latest_ready_session", lambda source, now: date(2026, 11, 27)
+    )
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--probe"])
+    calls = []
+
+    class FakeFetcher:
+        recovered = False
+
+        def fetch_historical_data(self, symbol, **kwargs):
+            calls.append(symbol)
+            if not self.recovered:
+                raise ValueError("No data found")
+            return pd.DataFrame({"Date": [pd.Timestamp("2026-11-27")]})
+
+    class FakeRefresher:
+        def __init__(self, **kwargs):
+            calls.append("refresh started")
+            self.db = self
+
+        def refresh_market_data(self, **kwargs):
+            calls.append("refresh completed")
+            return {"refreshed": 1, "failed": 0, "cancelled": False}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(worker, "YFinanceFetcher", FakeFetcher)
+    monkeypatch.setattr(worker, "MarketDataRefresher", FakeRefresher)
+
+    assert worker.main() == 4
+    assert calls == ["AAPL"]
+    assert not (tmp_path / "logs" / "database-refresh-sessions.json").exists()
+
+    FakeFetcher.recovered = True
+    calls.clear()
+    assert worker.main() == 0
+    assert calls == ["AAPL", "ROKU", "refresh started", "refresh completed"]
+    state = json.loads(
+        (tmp_path / "logs" / "database-refresh-sessions.json").read_text(encoding="utf-8")
+    )
+    assert state["sessions"] == {"nasdaq": "2026-11-27"}
+
+
+def test_only_no_data_ticker_errors_still_complete_session(tmp_path, monkeypatch):
+    worker = _load_worker()
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/logon-refresh.json").write_text(
+        json.dumps({
+            "sources": ["nasdaq"], "probe_symbols": ["AAPL", "ROKU"],
+            "no_data_streak_limit": 100, "max_tickers_per_run": 100,
+            "log_every_successes": 25, "keep_progress_entries": 100,
+        }), encoding="utf-8",
+    )
+    monkeypatch.setattr(worker, "ROOT", tmp_path)
+    monkeypatch.setattr(worker, "get_paths", lambda: {"data": {"etf_db": str(tmp_path / "etfs.db")}})
+    monkeypatch.setattr(worker, "latest_ready_session", lambda source, now: date(2026, 11, 27))
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT)])
+
+    class FakeRefresher:
+        def __init__(self, **kwargs):
+            self.db = self
+
+        def refresh_market_data(self, **kwargs):
+            for index in range(31):
+                kwargs["on_ticker_failed"](
+                    f"BAD{index}", ValueError(f"No data found for symbol: BAD{index}")
+                )
+            return {
+                "refreshed": 99, "failed": 31, "cancelled": False,
+                "remaining_tickers": 0,
+                "errors": [
+                    {"ticker": f"BAD{index}", "error": f"No data found for symbol: BAD{index}"}
+                    for index in range(25)
+                ],
+            }
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(worker, "MarketDataRefresher", FakeRefresher)
+    assert worker.main() == 0
+    state = json.loads((tmp_path / "logs/database-refresh-sessions.json").read_text(encoding="utf-8"))
+    assert state["sessions"]["nasdaq"] == "2026-11-27"
+
+
+def test_complete_mode_finishes_full_session_without_batch_limit(tmp_path, monkeypatch, capsys):
+    worker = _load_worker()
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/logon-refresh.json").write_text(
+        json.dumps({
+            "sources": ["nasdaq"], "probe_symbols": ["AAPL", "ROKU"],
+            "no_data_streak_limit": 12, "max_tickers_per_run": 100,
+            "log_every_successes": 25, "keep_progress_entries": 100,
+        }), encoding="utf-8",
+    )
+    monkeypatch.setattr(worker, "ROOT", tmp_path)
+    monkeypatch.setattr(worker, "get_paths", lambda: {"data": {"etf_db": str(tmp_path / "etfs.db")}})
+    monkeypatch.setattr(worker, "latest_ready_session", lambda source, now: date(2026, 11, 30))
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--complete", "--progress-events"])
+    limits = []
+
+    class FakeRefresher:
+        def __init__(self, **kwargs):
+            self.db = self
+
+        def refresh_market_data(self, **kwargs):
+            limits.append(kwargs["max_tickers"])
+            kwargs["progress_callback"]({
+                "phase": "refreshing", "detail": "25/100 tickers processed · AAPL · 0 failed",
+                "pct": 23.75, "active": True,
+            })
+            return {"refreshed": 5046, "failed": 0, "remaining_tickers": 0}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(worker, "MarketDataRefresher", FakeRefresher)
+    assert worker.main() == 0
+    assert limits == [None]
+    assert 'REFRESH_PROGRESS {"phase": "refreshing", "completed": 25' in capsys.readouterr().out
+    state = json.loads((tmp_path / "logs/database-refresh-sessions.json").read_text(encoding="utf-8"))
+    assert state["sessions"]["nasdaq"] == "2026-11-30"
+
+
+def test_manual_refresh_uses_latest_completed_session(tmp_path, monkeypatch):
+    worker = _load_worker()
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/logon-refresh.json").write_text(
+        json.dumps({
+            "sources": ["nasdaq"], "probe_symbols": ["AAPL", "MSFT"],
+            "no_data_streak_limit": 12, "max_tickers_per_run": 100,
+            "log_every_successes": 25, "keep_progress_entries": 100,
+        }), encoding="utf-8",
+    )
+    monkeypatch.setattr(worker, "ROOT", tmp_path)
+    monkeypatch.setattr(worker, "get_paths", lambda: {"data": {"etf_db": str(tmp_path / "etfs.db")}})
+    monkeypatch.setattr(worker, "latest_ready_session", lambda source, now: date(2026, 12, 1))
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--manual"])
+    expected_days = []
+
+    class FakeRefresher:
+        def __init__(self, **kwargs):
+            self.db = self
+
+        def refresh_market_data(self, **kwargs):
+            expected_days.append(kwargs["expected_market_day"])
+            return {"refreshed": 0, "failed": 0, "remaining_tickers": 0}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(worker, "MarketDataRefresher", FakeRefresher)
+    assert worker.main() == 0
+    assert expected_days == [date(2026, 12, 1)]
+
+
+def test_provider_circuit_breaker_is_failure_not_request_budget(tmp_path, monkeypatch):
+    worker = _load_worker()
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/logon-refresh.json").write_text(
+        json.dumps({
+            "sources": ["nasdaq"], "probe_symbols": ["AAPL", "ROKU"],
+            "no_data_streak_limit": 12, "max_tickers_per_run": 100,
+            "log_every_successes": 25, "keep_progress_entries": 100,
+        }), encoding="utf-8",
+    )
+    monkeypatch.setattr(worker, "ROOT", tmp_path)
+    monkeypatch.setattr(worker, "get_paths", lambda: {"data": {"etf_db": str(tmp_path / "etfs.db")}})
+    monkeypatch.setattr(worker, "latest_ready_session", lambda source, now: date(2026, 11, 30))
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--complete"])
+
+    class FakeRefresher:
+        def __init__(self, **kwargs):
+            self.db = self
+
+        def refresh_market_data(self, **kwargs):
+            return {
+                "refreshed": 0, "failed": 12, "remaining_tickers": 5034,
+                "cancelled": True,
+            }
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(worker, "MarketDataRefresher", FakeRefresher)
+    assert worker.main() == 1
+    assert not (tmp_path / "logs/database-refresh-sessions.json").exists()
+
+
+@pytest.mark.parametrize("provider_healthy", [True, False])
+def test_no_data_streak_checks_reference_symbols_before_stopping(
+    tmp_path, monkeypatch, capsys, provider_healthy
+):
+    worker = _load_worker()
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/logon-refresh.json").write_text(
+        json.dumps({
+            "sources": ["nasdaq"], "probe_symbols": ["AAPL", "MSFT"],
+            "no_data_streak_limit": 12, "max_tickers_per_run": 100,
+            "log_every_successes": 25, "keep_progress_entries": 100,
+        }), encoding="utf-8",
+    )
+    monkeypatch.setattr(worker, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        worker, "get_paths", lambda: {"data": {"etf_db": str(tmp_path / "etfs.db")}}
+    )
+    monkeypatch.setattr(
+        worker, "latest_ready_session", lambda source, now: date(2026, 12, 9)
+    )
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--manual"])
+    checked_symbols = []
+
+    class FakeFetcher:
+        def fetch_historical_data(self, symbol, **kwargs):
+            checked_symbols.append(symbol)
+            if not provider_healthy:
+                raise ValueError(f"No data found for symbol: {symbol}")
+            return pd.DataFrame({"Date": [pd.Timestamp("2026-12-09")]})
+
+    class FakeRefresher:
+        def __init__(self, **kwargs):
+            self.db = self
+
+        def refresh_market_data(self, **kwargs):
+            for index in range(12):
+                kwargs["on_ticker_failed"](
+                    f"WARRANT{index}", ValueError("No data found for symbol")
+                )
+            stopped = kwargs["cancel_event"].is_set()
+            if not stopped:
+                kwargs["on_ticker_refreshed"]("ORDINARY")
+            return {
+                "refreshed": 0 if stopped else 1,
+                "failed": 12,
+                "remaining_tickers": 1 if stopped else 0,
+                "cancelled": stopped,
+            }
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(worker, "YFinanceFetcher", FakeFetcher)
+    monkeypatch.setattr(worker, "MarketDataRefresher", FakeRefresher)
+    assert worker.main() == (0 if provider_healthy else 1)
+    assert checked_symbols == (["AAPL", "MSFT"] if provider_healthy else ["AAPL"])
+    output = capsys.readouterr()
+    if provider_healthy:
+        assert "Provider is healthy" in output.out
+    else:
+        assert "reference check failed" in output.err
+
+
+def test_external_drive_disconnection_stops_refresh(tmp_path, monkeypatch, capsys):
+    worker = _load_worker()
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/logon-refresh.json").write_text(
+        json.dumps({
+            "sources": ["nasdaq"], "probe_symbols": ["AAPL", "MSFT"],
+            "no_data_streak_limit": 12, "max_tickers_per_run": 100,
+            "log_every_successes": 25, "keep_progress_entries": 100,
+        }), encoding="utf-8",
+    )
+    monkeypatch.setattr(worker, "ROOT", tmp_path)
+    monkeypatch.setattr(worker, "get_paths", lambda: {"data": {"etf_db": str(tmp_path / "etfs.db")}})
+    monkeypatch.setattr(worker, "latest_ready_session", lambda source, now: date(2026, 12, 1))
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--manual"])
+
+    class FakeRefresher:
+        def __init__(self, **kwargs):
+            self.db = self
+
+        def refresh_market_data(self, **kwargs):
+            failure = OSError(433, "A device which does not exist was specified")
+            kwargs["on_ticker_failed"]("AAA", failure)
+            assert kwargs["cancel_event"].is_set()
+            return {"refreshed": 0, "failed": 1, "remaining_tickers": 99, "cancelled": True}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(worker, "MarketDataRefresher", FakeRefresher)
+    assert worker.main() == 5
+    assert "External price storage disconnected" in capsys.readouterr().err
+
+
+def test_probe_timeout_defers_refresh(tmp_path, monkeypatch):
+    worker = _load_worker()
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/logon-refresh.json").write_text(
+        json.dumps({
+            "sources": ["nasdaq"], "probe_symbols": ["AAPL", "ROKU"],
+            "no_data_streak_limit": 12, "max_tickers_per_run": 100,
+            "log_every_successes": 25, "keep_progress_entries": 100,
+        }), encoding="utf-8",
+    )
+    monkeypatch.setattr(worker, "ROOT", tmp_path)
+    monkeypatch.setattr(worker, "get_paths", lambda: {"data": {"etf_db": str(tmp_path / "etfs.db")}})
+    monkeypatch.setattr(worker, "latest_ready_session", lambda source, now: date(2026, 11, 30))
+    monkeypatch.setattr(worker, "PROBE_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--probe"])
+
+    class SlowFetcher:
+        def fetch_historical_data(self, symbol, **kwargs):
+            time.sleep(0.1)
+
+    monkeypatch.setattr(worker, "YFinanceFetcher", SlowFetcher)
+    assert worker.main() == 4
+    assert not (tmp_path / "logs/database-refresh-sessions.json").exists()
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_evening_waits_for_current_provider_bars(tmp_path, monkeypatch, capsys, recovers):
+    worker = _load_worker()
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/logon-refresh.json").write_text(
+        json.dumps({
+            "sources": ["nasdaq"], "probe_symbols": ["AAPL", "ROKU"],
+            "no_data_streak_limit": 12, "max_tickers_per_run": 100,
+            "log_every_successes": 25, "keep_progress_entries": 100,
+            "wake_settle_seconds": 30, "readiness_retry_seconds": 45,
+            "readiness_attempts": 2,
+        }), encoding="utf-8",
+    )
+    monkeypatch.setattr(worker, "ROOT", tmp_path)
+    monkeypatch.setattr(worker, "get_paths", lambda: {"data": {"etf_db": str(tmp_path / "etfs.db")}})
+    monkeypatch.setattr(worker, "latest_ready_session", lambda source, now: date(2026, 11, 30))
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--complete", "--wait-ready"])
+    calls = []
+    monkeypatch.setattr(worker.clock_time, "sleep", lambda seconds: calls.append(("sleep", seconds)))
+
+    class FakeFetcher:
+        def fetch_historical_data(self, symbol, **kwargs):
+            calls.append(symbol)
+            if symbol == "AAPL" and (not recovers or calls.count("AAPL") == 1):
+                raise ValueError("provider unavailable")
+            return pd.DataFrame({"Date": [pd.Timestamp("2026-11-30")]})
+
+    class FakeRefresher:
+        def __init__(self, **kwargs):
+            calls.append("refresh started")
+            self.db = self
+
+        def refresh_market_data(self, **kwargs):
+            return {"refreshed": 1, "failed": 0, "remaining_tickers": 0}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(worker, "YFinanceFetcher", FakeFetcher)
+    monkeypatch.setattr(worker, "MarketDataRefresher", FakeRefresher)
+    assert worker.main() == (0 if recovers else 4)
+    assert calls[:2] == [("sleep", 30), "AAPL"]
+    assert calls[2:4] == [("sleep", 45), "AAPL"]
+    assert ("refresh started" in calls) == recovers
+    output = capsys.readouterr().out
+    assert ("Wake readiness confirmed" in output) == recovers
+    assert ("Wake readiness failed" in output) != recovers
+    state_path = tmp_path / "logs/database-refresh-sessions.json"
+    assert state_path.exists() == recovers

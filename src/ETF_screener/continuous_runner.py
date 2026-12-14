@@ -729,7 +729,7 @@ class ContinuousRunner:
         }
         return result, rows
 
-    def run_cycle(self) -> dict[str, Any]:
+    def run_cycle(self, *, skip_refresh: bool = False) -> dict[str, Any]:
         cycle_started = _iso_now()
         self._write_status(
             phase="starting",
@@ -738,7 +738,10 @@ class ContinuousRunner:
             next_cycle_at=None,
             last_error=None,
         )
-        refresh_summary, errors = self._refresh_universes()
+        if skip_refresh:
+            refresh_summary, errors = {"skipped": "completed by preceding refresh"}, []
+        else:
+            refresh_summary, errors = self._refresh_universes()
         all_rows: list[dict[str, Any]] = []
         jobs: list[dict[str, Any]] = []
         for job in self.config.jobs:
@@ -864,11 +867,18 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--validate-config", action="store_true")
     mode.add_argument("--once", action="store_true")
     mode.add_argument("--continuous", action="store_true")
+    parser.add_argument(
+        "--skip-refresh", action="store_true",
+        help="Run the configured screen on existing data after a completed refresh.",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.skip_refresh and not args.once:
+        parser.error("--skip-refresh requires --once")
     try:
         config = load_runner_config(args.config)
         if args.validate_config:
@@ -884,7 +894,10 @@ def main(argv: list[str] | None = None) -> int:
             run_once = args.once or (not args.continuous and config.run_mode == "once")
             if run_once:
                 try:
-                    result = runner.run_cycle()
+                    result = (
+                        runner.run_cycle(skip_refresh=True)
+                        if args.skip_refresh else runner.run_cycle()
+                    )
                 except InterruptedError:
                     runner._write_status(
                         phase="stopped",

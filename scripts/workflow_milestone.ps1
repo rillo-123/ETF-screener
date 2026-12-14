@@ -22,11 +22,11 @@ If substantive bugs remain after the automatic fix pass, repair them and rerun
 the milestone workflow.
 
 Usage:
-  .\workflow_milestone.ps1
-  .\workflow_milestone.ps1 -NoAutoFix
-  .\workflow_milestone.ps1 -SkipTests
-  .\workflow_milestone.ps1 -CommitMessage "chore: milestone sync"
-  .\workflow_milestone.ps1 -- -Parallel -TimeoutSec 120
+  .\scripts\workflow_milestone.ps1
+  .\scripts\workflow_milestone.ps1 -NoAutoFix
+  .\scripts\workflow_milestone.ps1 -SkipTests
+  .\scripts\workflow_milestone.ps1 -CommitMessage "chore: milestone sync"
+  .\scripts\workflow_milestone.ps1 -- -Parallel -TimeoutSec 120
 
 Any extra arguments are forwarded to `scripts/run_all_tests.ps1`.
 #>
@@ -49,11 +49,11 @@ workflow_milestone.ps1
 Milestone maintenance workflow for the ETF Screener repo.
 
 Usage:
-  .\workflow_milestone.ps1
-  .\workflow_milestone.ps1 -NoAutoFix
-  .\workflow_milestone.ps1 -SkipTests
-  .\workflow_milestone.ps1 -CommitMessage "chore: milestone sync"
-  .\workflow_milestone.ps1 -- -Parallel -TimeoutSec 120
+  .\scripts\workflow_milestone.ps1
+  .\scripts\workflow_milestone.ps1 -NoAutoFix
+  .\scripts\workflow_milestone.ps1 -SkipTests
+  .\scripts\workflow_milestone.ps1 -CommitMessage "chore: milestone sync"
+  .\scripts\workflow_milestone.ps1 -- -Parallel -TimeoutSec 120
 
 Behavior:
   1. Updates the plan docs and progress.md with the current milestone outcome.

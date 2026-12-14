@@ -1,8 +1,11 @@
 """Fetch ETF data from Yahoo Finance API."""
 
+import json
 import logging
 import os
 import random
+import re
+import sys
 import threading
 import time
 from concurrent.futures import CancelledError
@@ -27,6 +30,60 @@ YFRateLimitError: type[Exception] = getattr(
 
 
 logger = logging.getLogger(__name__)
+YAHOO_TRANSIENT_ATTEMPTS = 3
+YAHOO_RETRY_BASE_SECONDS = 2.0
+YAHOO_RETRY_MAX_SECONDS = 8.0
+
+
+def _is_transient_request_error(exc: Exception) -> bool:
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    name = type(exc).__name__.lower()
+    message = str(exc).lower()
+    if "missing" in name or "invalid" in name:
+        return False
+    return (
+        name in {"curlerror", "readtimeout", "connecttimeout", "proxyerror"}
+        or any(phrase in message for phrase in (
+            "timed out", "connection reset", "connection aborted",
+            "temporary failure", "bad gateway", "service unavailable",
+            "gateway timeout", "http 502", "http 503", "http 504",
+        ))
+    )
+
+
+def _retry_pause(seconds: float, cancel_event=None) -> None:
+    if cancel_event is not None:
+        if cancel_event.wait(seconds):
+            raise CancelledError("Yahoo request cancelled")
+    else:
+        time.sleep(seconds)
+
+
+def _diagnostic(symbol: str, kind: str, start_date: datetime, end_date: datetime,
+                elapsed: float, gate_wait: float, error: Exception | None = None,
+                missing_columns: list[str] | None = None) -> None:
+    if os.getenv("ETF_SCREENER_YAHOO_DIAGNOSTICS") != "1":
+        return
+    payload: dict[str, object] = {
+        "kind": kind,
+        "symbol": symbol,
+        "start": start_date.isoformat(),
+        "end": end_date.isoformat(),
+        "request_seconds": round(elapsed, 2),
+        "gate_wait_seconds": round(gate_wait, 2),
+    }
+    if error is not None:
+        message = re.sub(
+            r"(?i)(crumb|token|key|password)=([^\s&]+)",
+            r"\1=[redacted]",
+            str(error),
+        )
+        payload["error_type"] = type(error).__name__
+        payload["error"] = message[:400]
+    if missing_columns:
+        payload["missing_columns"] = missing_columns
+    print("YAHOO_DIAGNOSTIC " + json.dumps(payload), file=sys.stderr, flush=True)
 
 YAHOO_MIN_REQUEST_INTERVAL_SECONDS = max(
     0.0, float(os.getenv("ETF_SCREENER_YAHOO_REQUEST_INTERVAL", "1.0"))
@@ -111,7 +168,11 @@ class YFinanceFetcher:
         cancel_event=None,
     ) -> pd.DataFrame:
         """Raw yfinance fetch, returns normalized DataFrame or empty DataFrame."""
+        gate_started = time.monotonic()
         _YahooRequestGate.wait(cancel_event)
+        gate_wait = time.monotonic() - gate_started
+        request_started = time.monotonic()
+        diagnostics = os.getenv("ETF_SCREENER_YAHOO_DIAGNOSTICS") == "1"
         try:
             df = yf.Ticker(symbol).history(
                 start=start_date,
@@ -119,8 +180,13 @@ class YFinanceFetcher:
                 interval=interval,
                 auto_adjust=False,
                 actions=True,
+                raise_errors=diagnostics,
             )
-        except YFRateLimitError:
+        except YFRateLimitError as exc:
+            _diagnostic(
+                symbol, "rate_limit", start_date, end_date,
+                time.monotonic() - request_started, gate_wait, exc,
+            )
             delay = _YahooRequestGate.record_rate_limit()
             logger.warning(
                 "Yahoo rate limit reached for %s; pausing requests for %.1f seconds",
@@ -129,6 +195,10 @@ class YFinanceFetcher:
             )
             raise
         except Exception as e:
+            _diagnostic(
+                symbol, "exception", start_date, end_date,
+                time.monotonic() - request_started, gate_wait, e,
+            )
             if "too many requests" in str(e).lower() or "429" in str(e):
                 delay = _YahooRequestGate.record_rate_limit()
                 logger.warning(
@@ -137,10 +207,16 @@ class YFinanceFetcher:
                     delay,
                 )
                 raise YFRateLimitError() from e
+            if _is_transient_request_error(e):
+                raise
             logger.debug("yfinance error for %s: %s", symbol, e)
             return pd.DataFrame()
         _YahooRequestGate.record_success()
         if df.empty:
+            _diagnostic(
+                symbol, "empty_response", start_date, end_date,
+                time.monotonic() - request_started, gate_wait,
+            )
             return df
         df = df.reset_index()
         df.columns = df.columns.str.capitalize()
@@ -148,6 +224,11 @@ class YFinanceFetcher:
             df["Dividends"] = 0.0
         required = ["Date", "Open", "High", "Low", "Close", "Volume"]
         if not all(c in df.columns for c in required):
+            _diagnostic(
+                symbol, "missing_columns", start_date, end_date,
+                time.monotonic() - request_started, gate_wait,
+                missing_columns=[column for column in required if column not in df.columns],
+            )
             return pd.DataFrame()
         return df[[*required, "Dividends"]].sort_values("Date").reset_index(drop=True)
 
@@ -186,19 +267,41 @@ class YFinanceFetcher:
             resolved_start = resolved_end - timedelta(days=days)
 
         df = pd.DataFrame()
-        attempts = 2
-        for attempt in range(attempts):
-            df = self._fetch_yf(
-                symbol,
-                resolved_start,
-                resolved_end,
-                interval=interval,
-                cancel_event=cancel_event,
-            )
-            if not df.empty:
-                break
-            if attempt < attempts - 1:
-                time.sleep(0.5 * (attempt + 1))
+        def fetch_with_retries(request_symbol: str) -> pd.DataFrame:
+            for empty_attempt in range(2):
+                for attempt in range(YAHOO_TRANSIENT_ATTEMPTS):
+                    try:
+                        result = self._fetch_yf(
+                            request_symbol,
+                            resolved_start,
+                            resolved_end,
+                            interval=interval,
+                            cancel_event=cancel_event,
+                        )
+                        break
+                    except Exception as exc:
+                        if (
+                            not _is_transient_request_error(exc)
+                            or attempt + 1 == YAHOO_TRANSIENT_ATTEMPTS
+                        ):
+                            raise
+                        delay = min(
+                            YAHOO_RETRY_BASE_SECONDS * (2 ** attempt),
+                            YAHOO_RETRY_MAX_SECONDS,
+                        )
+                        logger.warning(
+                            "Yahoo transient error for %s (%s); retry %d/%d in %.1f seconds",
+                            request_symbol, type(exc).__name__, attempt + 1,
+                            YAHOO_TRANSIENT_ATTEMPTS - 1, delay,
+                        )
+                        _retry_pause(delay, cancel_event)
+                if not result.empty:
+                    return result
+                if empty_attempt == 0:
+                    _retry_pause(0.5, cancel_event)
+            return pd.DataFrame()
+
+        df = fetch_with_retries(symbol)
 
         if df.empty:
             # Build a .F fallback symbol when the primary has a European suffix
@@ -210,18 +313,7 @@ class YFinanceFetcher:
                 logger.debug(
                     "No data for %s, retrying with fallback %s", symbol, fallback
                 )
-                for attempt in range(attempts):
-                    df = self._fetch_yf(
-                        fallback,
-                        resolved_start,
-                        resolved_end,
-                        interval=interval,
-                        cancel_event=cancel_event,
-                    )
-                    if not df.empty:
-                        break
-                    if attempt < attempts - 1:
-                        time.sleep(0.5 * (attempt + 1))
+                df = fetch_with_retries(fallback)
 
         if df.empty:
             logger.warning(

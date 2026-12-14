@@ -24,19 +24,12 @@ Write-Host "Setting up auto-refresh scheduled task..." -ForegroundColor Cyan
 
 # Task details
 $taskName = "ETF Screener Auto-Refresh"
-$taskDescription = "Continuously refresh ETF universes and publish configured DSLX matches"
+$taskDescription = "Continuously refresh the configured Nasdaq universe and publish DSLX matches"
 $taskPath = '\ETF Screener\'
 $fullTaskPath = "{0}{1}" -f $taskPath, $taskName
 
 # Get current user
 $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-
-# Remove existing task if it exists
-$existingTask = Get-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction SilentlyContinue
-if ($existingTask) {
-    Write-Host "Removing existing task: $fullTaskPath" -ForegroundColor Yellow
-    Unregister-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Confirm:$false | Out-Null
-}
 
 # Create the Task Scheduler folder when it does not already exist.
 # The ScheduledTasks module has no Get-ScheduledTaskFolder cmdlet, so use the
@@ -45,14 +38,19 @@ $scheduleService = New-Object -ComObject "Schedule.Service"
 $scheduleService.Connect()
 $rootTaskFolder = $scheduleService.GetFolder('\')
 try {
-    $null = $scheduleService.GetFolder($taskPath)
+    $null = $scheduleService.GetFolder($taskPath.TrimEnd([char]92))
 } catch {
+    if ($_.Exception.HResult -ne -2147024894) { # 0x80070002: folder not found
+        throw
+    }
     $null = $rootTaskFolder.CreateFolder($taskPath.Trim([char]92))
     Write-Host "[OK] Created task folder: $taskPath" -ForegroundColor Green
 }
 
-# Create task trigger (at logon)
-$trigger = New-ScheduledTaskTrigger -AtLogOn
+# Run in the signed-in user's session. Windows Hello PINs cannot be supplied
+# as task passwords, so use the existing interactive token instead.
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $currentUser
+$principal = New-ScheduledTaskPrincipal -UserId $currentUser -LogonType Interactive -RunLevel Highest
 
 # Create task action (run PowerShell script)
 $psArgs = "-ExecutionPolicy Bypass -NoProfile -WindowStyle Hidden -File `"{0}`"" -f $refreshScript
@@ -69,14 +67,14 @@ try {
         -Trigger $trigger `
         -Action $action `
         -Settings $settings `
+        -Principal $principal `
         -Description $taskDescription `
-        -User $currentUser `
-        -RunLevel Highest `
         -Force | Out-Null
     
     Write-Host "[OK] Task created successfully" -ForegroundColor Green
     Write-Host "  Task Name: $fullTaskPath" -ForegroundColor White
     Write-Host "  Trigger: At logon for user $currentUser" -ForegroundColor White
+    Write-Host "  Logon type: Interactive (works with Windows Hello PIN)" -ForegroundColor White
     Write-Host "  Action: Run the continuous runner" -ForegroundColor White
     
 } catch {
@@ -90,6 +88,7 @@ Write-Host ""
 Write-Host "Details:" -ForegroundColor Cyan
 Write-Host "  [OK] Starts once at logon and prevents overlapping instances"
 Write-Host "  [OK] Uses config\continuous_runner.json"
+Write-Host "  [OK] Refreshes Nasdaq only with the checked-in configuration"
 Write-Host "  [OK] Logs to: logs\continuous-runner.log"
 Write-Host ""
 Write-Host "To view the log:" -ForegroundColor Cyan

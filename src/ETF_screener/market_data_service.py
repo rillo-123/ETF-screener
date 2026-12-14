@@ -8,7 +8,7 @@ import logging
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from concurrent.futures import as_completed as as_completed  # noqa: F401
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time as datetime_time, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
@@ -154,7 +154,9 @@ class MarketDataRefresher:
     """Track and refresh the underlying ETF market data cache."""
 
     INDICATOR_WARMUP_DAYS = 90
-    DEFAULT_RETENTION_DAYS = int(get_paths().get("history_retention_days", 365))
+    DEFAULT_RETENTION_DAYS = int(
+        get_paths(validate_storage=False).get("history_retention_days", 365)
+    )
 
     def __init__(
         self,
@@ -176,6 +178,7 @@ class MarketDataRefresher:
             provider,
             api_key=provider_api_key,
         )
+        self.db_only = storage is None and get_paths().get("storage_mode") == "local"
         self.storage = storage or ParquetStorage()
         self.collection_mode = (
             "all" if str(collection_mode).strip().lower() == "all" else "active"
@@ -386,11 +389,20 @@ class MarketDataRefresher:
         return normalized.reset_index(drop=True)
 
     def _load_existing_price_frame(self, ticker: str) -> pd.DataFrame:
-        existing = self.storage.load_etf_data(ticker)
+        existing = (
+            pd.DataFrame()
+            if self.db_only
+            else self.storage.load_etf_data(ticker)
+        )
         if existing is None or existing.empty:
             with ETFDatabase(db_path=str(self.db.db_path)) as lookup_db:
                 existing = lookup_db.get_etf_data(ticker)
         return self._normalize_price_frame(existing)
+
+    def _save_price_frame(self, frame: pd.DataFrame, ticker: str) -> None:
+        if not self.db_only:
+            self.storage.save_etf_data(frame, ticker)
+        self.db.insert_dataframe(frame, ticker)
 
     def _build_refresh_frame(
         self,
@@ -400,6 +412,8 @@ class MarketDataRefresher:
         min_existing_rows: int = 100,
         cancel_event=None,
         backfill: bool = False,
+        expected_market_day: date | None = None,
+        refresh_current_session: bool = False,
     ) -> tuple[str, pd.DataFrame]:
         # Normal refreshes extend the latest date; explicit history requests
         # merge a longer provider window into the existing canonical history.
@@ -417,6 +431,11 @@ class MarketDataRefresher:
 
         if existing.empty or backfill:
             fetch_kwargs = {"days": depth}
+            if expected_market_day is not None:
+                fetch_kwargs["end_date"] = min(
+                    datetime.now(),
+                    datetime.combine(expected_market_day + timedelta(days=1), datetime_time.min),
+                )
             if fetch_supports_cancel:
                 fetch_kwargs["cancel_event"] = cancel_event
             fetched = self.fetcher.fetch_historical_data(ticker, **fetch_kwargs)
@@ -432,22 +451,30 @@ class MarketDataRefresher:
         else:
             if latest_day is None:
                 raise RuntimeError("Expected a latest market date when refreshing")
-            expected_day = self._expected_market_day()
-            if latest_day >= expected_day:
+            expected_day = expected_market_day or self._expected_market_day()
+            if latest_day >= expected_day and not refresh_current_session:
                 return ticker, add_indicators(existing)
 
             # The cache is authoritative. Request the adaptive missing tail,
             # beginning on the calendar day after the latest stored candle.
             # The provider naturally omits weekends and exchange closures.
-            fetch_start = latest_day + timedelta(days=1)
+            fetch_start = (
+                expected_day if refresh_current_session
+                else latest_day + timedelta(days=1)
+            )
             fetch_kwargs = {
                 "start_date": fetch_start,
-                "end_date": datetime.now(),
+                "end_date": min(
+                    datetime.now(),
+                    datetime.combine(expected_day + timedelta(days=1), datetime_time.min),
+                ),
             }
             if fetch_supports_cancel:
                 fetch_kwargs["cancel_event"] = cancel_event
             fetched = self.fetcher.fetch_historical_data(ticker, **fetch_kwargs)
             fresh_slice = self._normalize_price_frame(fetched)
+            if fresh_slice.empty:
+                raise ValueError(f"No rows returned for {ticker}")
             merged = self._normalize_price_frame(
                 pd.concat([existing, fresh_slice], ignore_index=True)
             )
@@ -550,8 +577,7 @@ class MarketDataRefresher:
             warmup_days=warmup_days,
             min_existing_rows=min_existing_rows,
         )
-        self.db.insert_dataframe(df, symbol)
-        self.storage.save_etf_data(df, symbol)
+        self._save_price_frame(df, symbol)
         self.db.prune_incomplete_data()
         self.db.prune_old_data(days_to_keep=retention_days)
         return df
@@ -569,7 +595,14 @@ class MarketDataRefresher:
         cancel_event=None,
         missing_only: bool = False,
         history_years: int = 0,
+        on_ticker_refreshed=None,
+        on_ticker_failed=None,
+        expected_market_day: date | None = None,
+        recheck_before: datetime | None = None,
+        max_tickers: int | None = None,
     ) -> dict[str, Any]:
+        if max_tickers is not None and max_tickers < 1:
+            raise ValueError("max_tickers must be positive")
         if history_years not in (0, 1, 3, 5, 10):
             raise ValueError("History must be 0, 1, 3, 5 or 10 years")
         backfill = history_years > 0
@@ -610,10 +643,19 @@ class MarketDataRefresher:
         priority_tickers = self._load_priority_tickers()
         latest_by_ticker = self.db.get_ticker_latest_dates()
         missing_state = self.delisting_tracker.load_missing_state()
-        today = self._expected_market_day()
+        today = expected_market_day or self._expected_market_day()
+        next_session = today + timedelta(days=1)
+        while next_session.weekday() >= 5:
+            next_session += timedelta(days=1)
         observation_day = date.today()
         threshold_days = max(0, int(stale_after_days))
         stale_cutoff = today - timedelta(days=threshold_days)
+        recheck_tickers: set[str] = set()
+        if recheck_before is not None:
+            cutoff_utc = recheck_before.astimezone(timezone.utc).replace(tzinfo=None)
+            for ticker, written in self.db.get_session_write_times(today).items():
+                if datetime.fromisoformat(written) < cutoff_utc:
+                    recheck_tickers.add(ticker)
 
         to_refresh = []
         deferred_missing = 0
@@ -623,15 +665,22 @@ class MarketDataRefresher:
             latest = self._parse_day(latest_by_ticker.get(ticker))
             if missing_only and latest is not None:
                 continue
-            if not (force or latest is None or latest < stale_cutoff):
+            if not (force or latest is None or latest < stale_cutoff or ticker in recheck_tickers):
                 continue
-            last_missing = self._parse_day(
-                str(missing_state.get(ticker, {}).get("last_missing") or "")
+            missing_entry = missing_state.get(ticker, {})
+            last_missing = self._parse_day(str(missing_entry.get("last_missing") or ""))
+            retry_after_session = self._parse_day(
+                str(missing_entry.get("retry_after_session") or "")
             )
             if (
                 not force
-                and last_missing is not None
-                and (observation_day - last_missing).days < 1
+                and (
+                    (retry_after_session is not None and today < retry_after_session)
+                    or (
+                        last_missing is not None
+                        and (observation_day - last_missing).days < 1
+                    )
+                )
             ):
                 deferred_missing += 1
                 continue
@@ -649,6 +698,10 @@ class MarketDataRefresher:
             ),
             reverse=True,
         )
+        queued_total = len(to_refresh)
+        if max_tickers is not None:
+            to_refresh = to_refresh[:max_tickers]
+        remaining_tickers = queued_total - len(to_refresh)
 
         if is_cancelled():
             self._emit_progress(
@@ -666,10 +719,12 @@ class MarketDataRefresher:
                     "requested": len(to_refresh),
                     "refreshed": 0,
                     "failed": 0,
+                    "partial_tickers": 0,
                     "shortlist_rebuilt": False,
                     "pruned": 0,
                     "pruned_incomplete": 0,
                     "deferred_missing": deferred_missing,
+                    "remaining_tickers": remaining_tickers,
                     "errors": [],
                     "cancelled": True,
                 }
@@ -690,7 +745,10 @@ class MarketDataRefresher:
                 job=job,
                 phase="done",
                 pct=100.0,
-                detail="Market data already fresh",
+                detail=(
+                    f"No tickers due now; {deferred_missing} deferred after missing-data responses"
+                    if deferred_missing else "Market data already fresh"
+                ),
                 label="Market Refresh",
                 active=False,
             )
@@ -700,10 +758,12 @@ class MarketDataRefresher:
                     "requested": 0,
                     "refreshed": 0,
                     "failed": 0,
+                    "partial_tickers": 0,
                     "shortlist_rebuilt": False,
                     "pruned": pruned,
                     "pruned_incomplete": pruned_incomplete,
                     "deferred_missing": deferred_missing,
+                    "remaining_tickers": remaining_tickers,
                 }
             )
             return status
@@ -719,9 +779,24 @@ class MarketDataRefresher:
             sequential_refresh = True
         refreshed = 0
         failed = 0
+        partial_tickers = 0
         errors: list[dict[str, str]] = []
         total = len(to_refresh)
         completed = 0
+
+        def record_saved_ticker(ticker: str, frame: pd.DataFrame) -> None:
+            nonlocal partial_tickers
+            latest_saved = self._parse_day(frame["Date"].max())
+            if latest_saved is not None and latest_saved < today:
+                self.delisting_tracker.mark_missing(
+                    ticker,
+                    reason=f"No {today.isoformat()} candle; latest {latest_saved.isoformat()}",
+                    promotable=False,
+                    retry_after_session=next_session,
+                )
+                partial_tickers += 1
+            else:
+                self.delisting_tracker.clear_missing(ticker)
         logger.info(
             "Market refresh planning complete: tracked=%d queued=%d worker_mode=%s worker_count=%d",
             len(tracked),
@@ -756,23 +831,33 @@ class MarketDataRefresher:
                         depth,
                         warmup_days,
                         cancel_event=cancel_event,
+                        **({"expected_market_day": expected_market_day}
+                           if expected_market_day is not None else {}),
+                        **({"refresh_current_session": True}
+                           if ticker in recheck_tickers else {}),
                         **({"backfill": True} if backfill else {}),
                     )
                     if df is None or df.empty:
                         raise ValueError("No rows returned")
-                    self.db.insert_dataframe(df, symbol)
-                    self.storage.save_etf_data(df, symbol)
-                    self.delisting_tracker.clear_missing(ticker)
+                    self._save_price_frame(df, symbol)
+                    record_saved_ticker(ticker, df)
                     refreshed += 1
                 except Exception as exc:
                     failed += 1
                     message = str(exc)
                     if "No data found" in message or "No rows returned" in message:
-                        self.delisting_tracker.mark_missing(ticker, reason=message)
+                        self.delisting_tracker.mark_missing(
+                            ticker, reason=message, retry_after_session=next_session
+                        )
                         # Provider gaps can be transient. Keep the symbol in the
                         # missing queue until the normal 14-day quarantine expires.
                         self.delisting_tracker.promote_aged_missing(threshold_days=14)
                     errors.append({"ticker": ticker, "error": str(exc)})
+                    if on_ticker_failed is not None:
+                        on_ticker_failed(ticker, exc)
+                else:
+                    if on_ticker_refreshed is not None:
+                        on_ticker_refreshed(symbol)
                 finally:
                     completed += 1
                     progress_pct = 5.0 + (completed / max(1, total)) * 75.0
@@ -804,6 +889,10 @@ class MarketDataRefresher:
                         warmup_days,
                         100,
                         cancel_event,
+                        **({"expected_market_day": expected_market_day}
+                           if expected_market_day is not None else {}),
+                        **({"refresh_current_session": True}
+                           if ticker in recheck_tickers else {}),
                         **({"backfill": True} if backfill else {}),
                     )
                     futures[future] = ticker
@@ -820,9 +909,8 @@ class MarketDataRefresher:
                             symbol, df = future.result()
                             if df is None or df.empty:
                                 raise ValueError("No rows returned")
-                            self.db.insert_dataframe(df, symbol)
-                            self.storage.save_etf_data(df, symbol)
-                            self.delisting_tracker.clear_missing(ticker)
+                            self._save_price_frame(df, symbol)
+                            record_saved_ticker(ticker, df)
                             refreshed += 1
                         except Exception as exc:
                             failed += 1
@@ -832,7 +920,8 @@ class MarketDataRefresher:
                                 or "No rows returned" in message
                             ):
                                 self.delisting_tracker.mark_missing(
-                                    ticker, reason=message
+                                    ticker, reason=message,
+                                    retry_after_session=next_session,
                                 )
                                 # Empty provider responses enter the missing queue;
                                 # only persistent misses become blacklist entries.
@@ -840,6 +929,11 @@ class MarketDataRefresher:
                                     threshold_days=14
                                 )
                             errors.append({"ticker": ticker, "error": str(exc)})
+                            if on_ticker_failed is not None:
+                                on_ticker_failed(ticker, exc)
+                        else:
+                            if on_ticker_refreshed is not None:
+                                on_ticker_refreshed(symbol)
                         finally:
                             completed += 1
                             progress_pct = 5.0 + (completed / max(1, total)) * 75.0
@@ -878,10 +972,12 @@ class MarketDataRefresher:
                     "requested": len(to_refresh),
                     "refreshed": refreshed,
                     "failed": failed,
+                    "partial_tickers": partial_tickers,
                     "shortlist_rebuilt": False,
                     "pruned": 0,
                     "pruned_incomplete": 0,
                     "deferred_missing": deferred_missing,
+                    "remaining_tickers": remaining_tickers + len(to_refresh) - completed,
                     "errors": errors[:25],
                     "cancelled": True,
                 }
@@ -932,10 +1028,12 @@ class MarketDataRefresher:
                 "requested": len(to_refresh),
                 "refreshed": refreshed,
                 "failed": failed,
+                "partial_tickers": partial_tickers,
                 "shortlist_rebuilt": shortlist_rebuilt,
                 "pruned": pruned,
                 "pruned_incomplete": pruned_incomplete,
                 "deferred_missing": deferred_missing,
+                "remaining_tickers": remaining_tickers,
                 "errors": errors[:25],
             }
         )

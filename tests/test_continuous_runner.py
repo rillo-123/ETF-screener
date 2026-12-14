@@ -7,7 +7,6 @@ import threading
 import pytest
 
 from ETF_screener.continuous_runner import (
-    CONFIG_SCHEMA_VERSION,
     CSV_COLUMNS,
     CSV_SCHEMA_VERSION,
     DEFAULT_CONFIG_PATH,
@@ -73,7 +72,14 @@ def test_default_continuous_runner_config_is_valid():
     assert config.enabled is True
     assert config.run_mode == "continuous"
     assert config.log_file == Path("logs/continuous-runner.log").resolve()
-    assert config.universes == ("xetra", "nasdaq", "sweden")
+    assert config.universes == ("nasdaq",)
+    assert config.refresh == {
+        "depth": 180,
+        "stale_after_days": 0,
+        "force": False,
+        "max_workers": 2,
+        "rebuild_shortlist": False,
+    }
     assert [job.name for job in config.jobs] == ["nasdaq_compression_breakout"]
 
 
@@ -203,6 +209,24 @@ def test_degraded_cycle_preserves_last_valid_csv(monkeypatch, tmp_path):
 
     assert result["degraded"] is True
     assert config.matches_csv.read_bytes() == original
+
+
+def test_screen_only_cycle_uses_existing_data_without_second_refresh(monkeypatch, tmp_path):
+    config = _config(tmp_path)
+    runner = ContinuousRunner(config)
+    monkeypatch.setattr(
+        runner, "_refresh_universes",
+        lambda: pytest.fail("a completed refresh must not run again"),
+    )
+    monkeypatch.setattr(
+        runner, "_run_job",
+        lambda _job, _scan_time: ({"job_name": "simple"}, [_row("2026-12-02", "FER")]),
+    )
+    result = runner.run_cycle(skip_refresh=True)
+    assert result["degraded"] is False
+    assert result["refresh"]["skipped"] == "completed by preceding refresh"
+    with config.matches_csv.open(encoding="utf-8", newline="") as handle:
+        assert [row["ticker"] for row in csv.DictReader(handle)] == ["FER"]
 
 
 def test_refresh_continues_in_configured_order_and_reports_symbol_failures(tmp_path):

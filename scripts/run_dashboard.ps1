@@ -19,7 +19,7 @@ Write-Host "URL:       http://127.0.0.1:5000"
 Write-Host "Docs:      http://127.0.0.1:5000/docs"
 Write-Host "-----------------------------"
 
-# Stop any existing dashboard server before starting a fresh reload-enabled one.
+# Stop any existing dashboard server before starting a fresh one.
 $portProcess = Get-NetTCPConnection -LocalPort 5000 -State Listen -ErrorAction SilentlyContinue
 if ($portProcess) {
     $procId = $portProcess[0].OwningProcess
@@ -35,17 +35,10 @@ if (Test-Path $python) {
     # Market refreshes are started through the dashboard API so they share its
     # progress and cancellation token. Do not launch an uncancellable second
     # refresh process here.
-    Write-Host "Starting server with auto-reload on port 5000..." -ForegroundColor Gray
+    Write-Host "Starting server on port 5000..." -ForegroundColor Gray
     & $python -m uvicorn "ETF_screener.dashboard.app_fast:app" `
         --host 127.0.0.1 `
-        --port 5000 `
-        --reload `
-        --reload-dir src `
-        --reload-dir strategies `
-        --reload-include '"*.py"' `
-        --reload-include '"*.html"' `
-        --reload-include '"*.js"' `
-        --reload-include '"*.dsl"'
+        --port 5000
 } else {
     Write-Error "Could not find Python executable at $python. Please ensure the venv is setup."
 }

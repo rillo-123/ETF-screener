@@ -17,5 +17,5 @@ Milestone workflow completed using the already-finished validation checkpoint; t
 
 ## Workflow notes
 
-- `.\workflow_update_plan_progress.ps1` still updates the root `plan.md` timestamp and objective, while prepending summary notes into the companion plan files.
+- `.\scripts\workflow_update_plan_progress.ps1` updates the root `plan.md` timestamp and objective, while prepending summary notes into the companion plan files.
 - `progress.md` remains the chronological execution log.
