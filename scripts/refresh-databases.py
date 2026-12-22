@@ -264,6 +264,7 @@ def main(*, sleep_prevented: bool | None = None) -> int:
 
     save_progress()
     successes = 0
+    refreshed_tickers: list[str] = []
     no_data_streak = 0
     reported_failures = 0
     unexpected_failures = 0
@@ -299,6 +300,8 @@ def main(*, sleep_prevented: bool | None = None) -> int:
         nonlocal successes, no_data_streak
         successes += 1
         no_data_streak = 0
+        if os.getenv("ETF_SCREENER_EMIT_TICKER_EVENTS") == "1":
+            refreshed_tickers.append(symbol)
         if successes % interval == 0:
             timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
             entries.append(
@@ -361,6 +364,7 @@ def main(*, sleep_prevented: bool | None = None) -> int:
     for source in due:
         if cancel_event.is_set():
             break
+        refreshed_tickers.clear()
         no_data_streak = 0
         reported_failures = 0
         unexpected_failures = 0
@@ -411,7 +415,6 @@ def main(*, sleep_prevented: bool | None = None) -> int:
                     else settings["max_tickers_per_run"]
                 ),
             )
-            print(json.dumps({"source": source, "result": result}, default=str), flush=True)
             partial |= bool(result.get("remaining_tickers"))
             completed = (
                 not result.get("cancelled")
@@ -425,6 +428,23 @@ def main(*, sleep_prevented: bool | None = None) -> int:
             failed |= bool(result.get("cancelled")) or (
                 not completed and not bool(result.get("remaining_tickers"))
             )
+            if completed:
+                for symbol in dict.fromkeys(refreshed_tickers):
+                    print(
+                        "REFRESH_TICKER " + json.dumps({
+                            "source": source,
+                            "ticker": symbol,
+                            "session": session.isoformat(),
+                        }),
+                        flush=True,
+                    )
+            if completed and os.getenv("ETF_SCREENER_QUEUE_SESSION") == "1":
+                from server_kronos_queue import enqueue_session
+
+                # Recover earlier partial passes, even after a crash before notification.
+                written = refresher.db.get_session_write_times(session)
+                tracked = refresher._load_tracked_tickers()
+                enqueue_session(source, session.isoformat(), set(tracked).intersection(written))
             if not args.manual and completed:
                 checked[source] = session.isoformat()
                 temporary_state = state_path.with_suffix(".tmp")
@@ -433,6 +453,13 @@ def main(*, sleep_prevented: bool | None = None) -> int:
                     encoding="utf-8",
                 )
                 temporary_state.replace(state_path)
+            print(
+                json.dumps(
+                    {"source": source, "result": result, "completed": completed},
+                    default=str,
+                ),
+                flush=True,
+            )
         except Exception as exc:
             failed = True
             print(f"{source} refresh failed: {exc}", file=sys.stderr, flush=True)

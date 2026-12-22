@@ -119,3 +119,28 @@ def test_scan_candidates_filters_and_ranks_local_histories(tmp_path):
     assert summary["rejection_counts"]["max_price"] == 1
     assert summary["rejection_counts"].get("missing_history", 0) == 0
     assert "30 bars" in summary["selection"]
+
+
+def test_refreshed_ticker_requires_exact_date_and_current_catalogue(tmp_path):
+    from ETF_screener.kronos_candidates import eligible_refreshed_ticker
+
+    catalogue = tmp_path / "nasdaq.json"
+    catalogue.write_text('{"AAA":{"asset_class":"SHARES"}}')
+    dates = pd.bdate_range(end="2026-12-18", periods=80)
+    frame = pd.DataFrame({
+        "Date": dates, "Open": 10., "High": 11., "Low": 9.,
+        "Close": [10 + i / 100 for i in range(len(dates))],
+        "Volume": 200000,
+    })
+    frame.to_parquet(tmp_path / "aaa_data.parquet")
+    options = dict(lookback=70, min_turnover=1000000, min_price=5,
+                   min_volume_ratio=1, max_drawdown_pct=20, min_20d_return_pct=0,
+                   min_range_pct=2)
+
+    def check(day):
+        return eligible_refreshed_ticker("nasdaq", "AAA", day, tmp_path, tmp_path, options)
+
+    assert check("2026-12-18") is not None
+    assert check("2026-12-17") is None
+    catalogue.write_text("{}")
+    assert check("2026-12-18") is None

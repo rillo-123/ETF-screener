@@ -264,9 +264,103 @@ def test_complete_mode_finishes_full_session_without_batch_limit(tmp_path, monke
     monkeypatch.setattr(worker, "MarketDataRefresher", FakeRefresher)
     assert worker.main() == 0
     assert limits == [None]
-    assert 'REFRESH_PROGRESS {"phase": "refreshing", "completed": 25' in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert 'REFRESH_PROGRESS {"phase": "refreshing", "completed": 25' in output
+    event = next(json.loads(line) for line in output.splitlines() if line.startswith('{"source":'))
+    assert event["source"] == "nasdaq"
+    assert event["completed"] is True
     state = json.loads((tmp_path / "logs/database-refresh-sessions.json").read_text(encoding="utf-8"))
     assert state["sessions"]["nasdaq"] == "2026-11-30"
+
+
+@pytest.mark.parametrize("remaining_tickers,expected_events", [(0, 1), (1, 0)])
+def test_ticker_events_wait_for_completed_market(
+    tmp_path, monkeypatch, capsys, remaining_tickers, expected_events
+):
+    worker = _load_worker()
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/logon-refresh.json").write_text(
+        json.dumps({
+            "sources": ["nasdaq"], "probe_symbols": ["AAPL", "MSFT"],
+            "no_data_streak_limit": 12, "max_tickers_per_run": 100,
+            "log_every_successes": 25, "keep_progress_entries": 100,
+        }), encoding="utf-8",
+    )
+    monkeypatch.setattr(worker, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        worker, "get_paths", lambda: {"data": {"etf_db": str(tmp_path / "etfs.db")}}
+    )
+    monkeypatch.setattr(
+        worker, "latest_ready_session", lambda source, now: date(2026, 12, 18)
+    )
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--complete"])
+    monkeypatch.setenv("ETF_SCREENER_EMIT_TICKER_EVENTS", "1")
+
+    class FakeRefresher:
+        def __init__(self, **kwargs):
+            self.db = self
+
+        def refresh_market_data(self, **kwargs):
+            kwargs["on_ticker_refreshed"]("AAPL")
+            return {
+                "refreshed": 1, "failed": 0,
+                "remaining_tickers": remaining_tickers,
+            }
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(worker, "MarketDataRefresher", FakeRefresher)
+    assert worker.main() == (0 if expected_events else 3)
+    events = [
+        line for line in capsys.readouterr().out.splitlines()
+        if line.startswith("REFRESH_TICKER ")
+    ]
+    assert len(events) == expected_events
+    if events:
+        assert json.loads(events[0].removeprefix("REFRESH_TICKER ")) == {
+            "source": "nasdaq", "ticker": "AAPL", "session": "2026-12-18",
+        }
+
+
+def test_sources_override_runs_all_server_markets(tmp_path, monkeypatch):
+    worker = _load_worker()
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/logon-refresh.json").write_text(
+        json.dumps({
+            "sources": ["nasdaq"], "probe_symbols": ["AAPL", "MSFT"],
+            "no_data_streak_limit": 12, "max_tickers_per_run": 100,
+            "log_every_successes": 25, "keep_progress_entries": 100,
+        }), encoding="utf-8",
+    )
+    monkeypatch.setattr(worker, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        worker, "get_paths", lambda: {"data": {"etf_db": str(tmp_path / "etfs.db")}}
+    )
+    monkeypatch.setattr(
+        worker, "latest_ready_session", lambda source, now: date(2026, 12, 18)
+    )
+    monkeypatch.setattr(sys, "argv", [
+        str(SCRIPT), "--sources", "xetra", "sweden", "nasdaq",
+    ])
+    sources = []
+
+    class FakeRefresher:
+        def __init__(self, **kwargs):
+            sources.append(kwargs["etfs_file"])
+            self.db = self
+
+        def refresh_market_data(self, **kwargs):
+            return {"refreshed": 0, "failed": 0, "remaining_tickers": 0}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(worker, "MarketDataRefresher", FakeRefresher)
+    assert worker.main() == 0
+    assert sources == [
+        "config/xetra.json", "config/sweden.json", "config/nasdaq.json",
+    ]
 
 
 def test_manual_refresh_uses_latest_completed_session(tmp_path, monkeypatch):
@@ -504,3 +598,52 @@ def test_evening_waits_for_current_provider_bars(tmp_path, monkeypatch, capsys, 
     assert ("Wake readiness failed" in output) != recovers
     state_path = tmp_path / "logs/database-refresh-sessions.json"
     assert state_path.exists() == recovers
+
+
+def test_recover_partial_session_before_checkpoint(tmp_path, monkeypatch):
+    worker = _load_worker()
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    import server_kronos_queue as queue
+    from contextlib import closing
+
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/logon-refresh.json").write_text(
+        (worker.ROOT / "config/logon-refresh.json").read_text()
+    )
+    monkeypatch.setattr(worker, "ROOT", tmp_path)
+    monkeypatch.setattr(worker, "get_paths", lambda: {"data": {"etf_db": str(tmp_path / "db")}})
+    monkeypatch.setattr(worker, "latest_ready_session", lambda *_: date(2026, 12, 18))
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--complete", "--sources", "nasdaq"])
+    monkeypatch.setenv("ETF_SCREENER_QUEUE_SESSION", "1")
+    path = tmp_path / "queue.db"
+    enqueue = queue.enqueue_session
+    monkeypatch.setattr(queue, "enqueue_session", lambda *args: enqueue(*args, path=path))
+    written = {"OTHER": "now"}
+
+    class Refresher:
+        def __init__(self, **kwargs):
+            self.db = self
+
+        def refresh_market_data(self, **kwargs):
+            ticker = "AAA" if "AAA" not in written else "BBB"
+            written[ticker] = "now"
+            kwargs["on_ticker_refreshed"](ticker)
+            return {"refreshed": 1, "failed": 0, "remaining_tickers": int(ticker == "AAA")}
+
+        def get_session_write_times(self, session):
+            return written
+
+        def _load_tracked_tickers(self):
+            return ["AAA", "BBB"]
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(worker, "MarketDataRefresher", Refresher)
+    assert worker.main() == 3
+    assert not path.exists()
+    assert worker.main() == 0
+    with closing(queue.connect(path)) as db:
+        assert db.execute("SELECT ticker FROM ticker_pending ORDER BY ticker").fetchall() == [
+            ("AAA",), ("BBB",)
+        ]
