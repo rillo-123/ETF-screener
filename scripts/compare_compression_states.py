@@ -6,7 +6,6 @@ import argparse
 import hashlib
 import json
 import math
-import warnings
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
@@ -14,6 +13,7 @@ from typing import Any, cast
 import numpy as np
 import pandas as pd
 
+from ETF_screener.dataframe_utils import concat_frames
 from ETF_screener.compression_states import (
     COMPRESSION_STATE_EXPRESSIONS,
     build_variant_source,
@@ -134,11 +134,7 @@ def _traversal_summary(frame: pd.DataFrame, counters: dict[str, int]) -> dict[st
 
 
 def _concat(parts: list[pd.DataFrame]) -> pd.DataFrame:
-    if not parts:
-        return pd.DataFrame()
-    with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", category=FutureWarning)
-        return pd.concat(parts, ignore_index=True)
+    return concat_frames(parts)
 
 
 def _json_safe(value: Any) -> Any:
