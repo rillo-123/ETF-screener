@@ -1,0 +1,4 @@
+{
+  "storage_mode": "local",
+  "write_parquet_in_local_mode": true
+}

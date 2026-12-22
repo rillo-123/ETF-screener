@@ -1,0 +1,15 @@
+[Unit]
+Description=Run queued Kronos scans one at a time
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/ETF-screener
+Environment=PYTHONPATH=%h/ETF-screener/src
+ExecStart=%h/ETF-screener/.venv/bin/python -u scripts/server_kronos_queue.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

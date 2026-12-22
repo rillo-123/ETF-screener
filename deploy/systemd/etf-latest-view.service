@@ -1,0 +1,14 @@
+[Unit]
+Description=Read-only mobile view of ETF latest.csv
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/ETF-screener
+ExecStart=%h/ETF-screener/.venv/bin/python -u scripts/serve-latest.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
