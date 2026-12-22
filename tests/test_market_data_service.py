@@ -1365,3 +1365,36 @@ def test_post_close_refresh_rechecks_candles_saved_before_cutoff(tmp_path):
     assert result["failed"] == 0
     assert [symbol for symbol, _ in calls] == ["AAA"]
     assert calls[0][1]["start_date"] == session
+
+
+def test_local_parquet_opt_in_updates_both_stores(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    storage = Mock()
+    monkeypatch.setattr(market_data_service, "get_paths", lambda: {
+        "storage_mode": "local", "write_parquet_in_local_mode": True,
+    })
+    monkeypatch.setattr(market_data_service, "ParquetStorage", lambda: storage)
+    refresher = MarketDataRefresher(db_path=str(tmp_path / "test.db"), fetcher=object())
+    try:
+        frame = pd.DataFrame({
+            "Date": pd.to_datetime(["2026-12-18"]), "Open": [10.0], "High": [11.0],
+            "Low": [9.0], "Close": [10.5], "Volume": [100000],
+        })
+        refresher._save_price_frame(frame, "AAA")
+        storage.save_etf_data.assert_called_once_with(frame, "AAA")
+        assert not refresher.db.get_etf_data("AAA").empty
+    finally:
+        refresher.db.close()
+
+
+def test_local_parquet_rejects_string_boolean(tmp_path, monkeypatch):
+    from ETF_screener import config_loader
+
+    monkeypatch.setattr(config_loader, "CONFIG_DIR", tmp_path)
+    monkeypatch.setattr(config_loader, "_paths_cache", None)
+    monkeypatch.delenv("ETF_SCREENER_IGNORE_LOCAL_PATHS", raising=False)
+    (tmp_path / "paths.json").write_text("{}")
+    (tmp_path / "paths.local.json").write_text('{"write_parquet_in_local_mode":"false"}')
+    with pytest.raises(ValueError, match="write_parquet"):
+        config_loader.get_paths()

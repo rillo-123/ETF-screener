@@ -2,7 +2,7 @@ import importlib.util
 import json
 import sys
 import time
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -17,6 +17,63 @@ def _load_worker():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_manual_intraday_session_only_during_nasdaq_trading():
+    worker = _load_worker()
+    completed = date(2026, 12, 15)
+    assert worker.manual_intraday_session(
+        datetime(2026, 12, 16, 19, 0, tzinfo=timezone.utc), completed
+    ) == date(2026, 12, 16)
+    assert worker.manual_intraday_session(
+        datetime(2026, 12, 16, 13, 0, tzinfo=timezone.utc), completed
+    ) is None
+    assert worker.manual_intraday_session(
+        datetime(2026, 12, 16, 22, 0, tzinfo=timezone.utc), completed
+    ) is None
+
+
+def test_manual_refresh_uses_json_intraday_age(tmp_path, monkeypatch):
+    worker = _load_worker()
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/logon-refresh.json").write_text(
+        json.dumps({
+            "sources": ["nasdaq"], "probe_symbols": ["AAPL", "MSFT"],
+            "no_data_streak_limit": 12, "max_tickers_per_run": 100,
+            "log_every_successes": 25, "keep_progress_entries": 100,
+            "max_intraday_age_hours": 4,
+        }), encoding="utf-8",
+    )
+    monkeypatch.setattr(worker, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        worker, "get_paths", lambda: {"data": {"etf_db": str(tmp_path / "etfs.db")}}
+    )
+    monkeypatch.setattr(
+        worker, "latest_ready_session", lambda source, now: date(2026, 12, 15)
+    )
+    monkeypatch.setattr(
+        worker, "manual_intraday_session", lambda now, completed: date(2026, 12, 16)
+    )
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--manual"])
+    captured = {}
+
+    class FakeRefresher:
+        def __init__(self, **kwargs):
+            self.db = self
+
+        def refresh_market_data(self, **kwargs):
+            captured.update(kwargs)
+            return {"refreshed": 0, "failed": 0, "remaining_tickers": 0}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(worker, "MarketDataRefresher", FakeRefresher)
+    before = datetime.now(timezone.utc)
+    assert worker.main() == 0
+    after = datetime.now(timezone.utc)
+    assert captured["expected_market_day"] == date(2026, 12, 16)
+    assert before - timedelta(hours=4) <= captured["recheck_before"] <= after - timedelta(hours=4)
 
 
 def test_storage_readiness_waits_for_usb_drive(monkeypatch, capsys):

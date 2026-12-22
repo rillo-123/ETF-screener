@@ -66,9 +66,25 @@ def latest_ready_session(source: str, now: datetime) -> date:
     return session
 
 
+def manual_intraday_session(now: datetime, completed_session: date) -> date | None:
+    """Use today's Nasdaq bar during a manual refresh while trading is open."""
+    local = now.astimezone(ZoneInfo("America/New_York"))
+    if (
+        local.weekday() < 5
+        and time(9, 30) <= local.time() < MARKET_READY["nasdaq"][1]
+        and 0 < (local.date() - completed_session).days <= 3
+    ):
+        return local.date()
+    return None
+
+
 def main(*, sleep_prevented: bool | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manual", action="store_true", help="Check all markets immediately.")
+    parser.add_argument(
+        "--sources", nargs="+", choices=SOURCES,
+        help="Override the configured market sources for this run.",
+    )
     parser.add_argument(
         "--complete", action="store_true",
         help="Finish the full eligible session before downstream jobs run.",
@@ -106,7 +122,7 @@ def main(*, sleep_prevented: bool | None = None) -> int:
     settings = json.loads(
         (ROOT / "config/logon-refresh.json").read_text(encoding="utf-8")
     )
-    sources = settings.get("sources")
+    sources = args.sources if args.sources is not None else settings.get("sources")
     if (
         not isinstance(sources, list)
         or not sources
@@ -129,6 +145,9 @@ def main(*, sleep_prevented: bool | None = None) -> int:
         if type(value) is not int or value < minimum:
             raise ValueError(f"{key} must be an integer of at least {minimum}")
         settings[key] = value
+    age_hours = settings.get("max_intraday_age_hours", 4)
+    if type(age_hours) is not int or not 1 <= age_hours <= 24:
+        raise ValueError("max_intraday_age_hours must be an integer from 1 to 24")
     probe_symbols = settings.get("probe_symbols")
     if (
         not isinstance(probe_symbols, list)
@@ -140,6 +159,11 @@ def main(*, sleep_prevented: bool | None = None) -> int:
 
     now = datetime.now(timezone.utc)
     sessions = {source: latest_ready_session(source, now) for source in sources}
+    intraday_session = None
+    if args.manual and "nasdaq" in sessions:
+        intraday_session = manual_intraday_session(now, sessions["nasdaq"])
+        if intraday_session is not None:
+            sessions["nasdaq"] = intraday_session
     due = [
         source for source, session in sessions.items()
         if args.manual or checked.get(source) != session.isoformat()
@@ -377,7 +401,11 @@ def main(*, sleep_prevented: bool | None = None) -> int:
                 on_ticker_failed=record_failure,
                 cancel_event=cancel_event,
                 expected_market_day=session,
-                recheck_before=ready_cutoff,
+                recheck_before=(
+                    now - timedelta(hours=age_hours)
+                    if args.manual and source == "nasdaq" and intraday_session is not None
+                    else ready_cutoff
+                ),
                 max_tickers=(
                     None if args.manual or args.complete
                     else settings["max_tickers_per_run"]

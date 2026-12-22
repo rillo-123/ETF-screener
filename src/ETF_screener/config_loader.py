@@ -28,7 +28,7 @@ def get_paths(*, validate_storage: bool = True) -> Dict[str, Any]:
     config_dir = CONFIG_DIR
     path_file = config_dir / "paths.json"
     with open(path_file, "r", encoding="utf-8") as f:
-        _paths_cache = cast(Dict[str, Any], json.load(f))
+        paths = cast(Dict[str, Any], json.load(f))
     local_file = config_dir / "paths.local.json"
     if local_file.exists() and os.getenv("ETF_SCREENER_IGNORE_LOCAL_PATHS") != "1":
         with local_file.open(encoding="utf-8") as handle:
@@ -38,19 +38,22 @@ def get_paths(*, validate_storage: bool = True) -> Dict[str, Any]:
             raise ValueError(
                 "config/paths.local.json storage_mode must be 'external' or 'local'"
             )
+        if type(overrides.get("write_parquet_in_local_mode", False)) is not bool:
+            raise ValueError("write_parquet_in_local_mode must be true or false")
         for key, value in overrides.items():
             if storage_mode == "local" and key == "external_storage_root":
                 continue
-            if isinstance(value, dict) and isinstance(_paths_cache.get(key), dict):
+            if isinstance(value, dict) and isinstance(paths.get(key), dict):
                 if storage_mode == "local" and key == "data":
                     value = {
                         name: path
                         for name, path in value.items()
                         if name not in {"parquet", "cache"}
                     }
-                _paths_cache[key].update(value)
+                paths[key].update(value)
             else:
-                _paths_cache[key] = value
+                paths[key] = value
+    _paths_cache = paths
     if validate_storage:
         _check_external_storage(_paths_cache)
     return _paths_cache

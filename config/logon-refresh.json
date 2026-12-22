@@ -1,7 +1,8 @@
 {
-  "sources": ["nasdaq"],
+  "sources": ["xetra", "sweden", "nasdaq"],
   "no_data_streak_limit": 12,
   "max_tickers_per_run": 100,
+  "max_intraday_age_hours": 4,
   "probe_symbols": ["AAPL", "MSFT"],
   "wake_settle_seconds": 30,
   "readiness_retry_seconds": 45,

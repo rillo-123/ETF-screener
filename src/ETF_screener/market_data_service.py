@@ -178,7 +178,13 @@ class MarketDataRefresher:
             provider,
             api_key=provider_api_key,
         )
-        self.db_only = storage is None and get_paths().get("storage_mode") == "local"
+        self.db_only = False
+        if storage is None:
+            paths = get_paths()
+            self.db_only = (
+                paths.get("storage_mode") == "local"
+                and not paths.get("write_parquet_in_local_mode", False)
+            )
         self.storage = storage or ParquetStorage()
         self.collection_mode = (
             "all" if str(collection_mode).strip().lower() == "all" else "active"
