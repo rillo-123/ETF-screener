@@ -1551,8 +1551,10 @@ def test_screen_endpoint_honors_scan_scope_list(monkeypatch, tmp_path):
     captured = {}
     cache_dir = None
 
+    (tmp_path / "fake-db").touch()
+
     class FakeDb:
-        db_path = "fake-db"
+        db_path = str(tmp_path / "fake-db")
 
         def get_latest_market_date(self):
             return "2026-04-01"
@@ -1560,7 +1562,7 @@ def test_screen_endpoint_honors_scan_scope_list(monkeypatch, tmp_path):
     class FakeBacktester:
         def __init__(self):
             self.db = FakeDb()
-            self.db_path = "fake-db"
+            self.db_path = str(tmp_path / "fake-db")
             self.scripted_strategy = lambda *args, **kwargs: None
 
         def run_parallel_backtest(self, tickers, *args, **kwargs):
@@ -1726,8 +1728,10 @@ def test_screen_endpoint_fallback_honors_sweden_scan_scope(monkeypatch, tmp_path
     captured = {}
     cache_dir = None
 
+    (tmp_path / "fake-db").touch()
+
     class FakeDb:
-        db_path = "fake-db"
+        db_path = str(tmp_path / "fake-db")
 
         def get_latest_market_date(self):
             return "2026-04-01"
@@ -1813,8 +1817,10 @@ def test_screen_endpoint_fallback_honors_sweden_scan_scope(monkeypatch, tmp_path
 def test_screen_endpoint_reuses_cached_result(monkeypatch, tmp_path):
     calls = {"run_parallel_backtest": 0}
 
+    (tmp_path / "fake-db").touch()
+
     class FakeDb:
-        db_path = "fake-db"
+        db_path = str(tmp_path / "fake-db")
 
         def get_latest_market_date(self):
             return "2026-04-01"
@@ -1824,7 +1830,7 @@ def test_screen_endpoint_reuses_cached_result(monkeypatch, tmp_path):
 
     class FakeBacktester:
         def __init__(self, *args, **kwargs):
-            self.db_path = "fake-db"
+            self.db_path = str(tmp_path / "fake-db")
             self._db = FakeDb()
             self.scripted_strategy = lambda *args, **kwargs: None
 
@@ -1921,8 +1927,10 @@ def test_screen_request_signature_changes_with_disqualifiers():
 def test_screen_endpoint_disqualifies_matches_when_filters_enabled(
     monkeypatch, tmp_path
 ):
+    (tmp_path / "fake-db").touch()
+
     class FakeDb:
-        db_path = "fake-db"
+        db_path = str(tmp_path / "fake-db")
 
         def get_latest_market_date(self):
             return "2026-04-01"
@@ -1957,7 +1965,7 @@ def test_screen_endpoint_disqualifies_matches_when_filters_enabled(
 
     class FakeBacktester:
         def __init__(self, *args, **kwargs):
-            self.db_path = "fake-db"
+            self.db_path = str(tmp_path / "fake-db")
             self._db = FakeDb()
             self.scripted_strategy = lambda *args, **kwargs: None
 

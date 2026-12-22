@@ -61,13 +61,6 @@ Desktop.ini
 ~*
 *.bak
 vulture_report*.txt
-logs/*.txt
-logs/*.json
-logs/*.out.txt
-logs/test_results_*
-logs/vulture_report*.txt
-logs/archive/
-logs/usb-refresh-diagnostics/
 src/ETF_screener/scripts/logs/
 config/delisting_state.json
 _diag_out.txt
@@ -99,3 +92,20 @@ plots/
 # Debug utilities
 debug_db.py
 debug*.py
+
+# Runtime state and machine-local configuration
+/logs/
+*.pid
+.env
+.env.*
+!.env.example
+/.aws/
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
+/deploy/*.local.*
+!/deploy/paths.local.server.example.json
+/deploy/systemd/*.local.service
