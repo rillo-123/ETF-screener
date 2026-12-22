@@ -12,6 +12,7 @@ import json
 import sqlite3
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import torch
 import numpy as np
@@ -33,13 +34,16 @@ from ETF_screener.kronos_candidates import (  # noqa: E402
 )
 from ETF_screener.kronos_forecast_cache import ForecastCache  # noqa: E402
 from ETF_screener.kronos_history import RUN_ROOTS, sync_history  # noqa: E402
+from ETF_screener.kronos_run_archive import archive_and_remove  # noqa: E402
 from ETF_screener.kronos_valuation import enrich_score  # noqa: E402
 from ETF_screener.kronos_outcomes import (  # noqa: E402
     realized_outcome,
     score_path_summaries,
     summarize_paths,
 )
-from model import Kronos, KronosPredictor, KronosTokenizer  # noqa: E402
+
+if TYPE_CHECKING:
+    from model import KronosPredictor
 
 PRICE_COLUMNS = ("Open", "High", "Low", "Close")
 CALIBRATION_METHOD_VERSION = 3
@@ -135,6 +139,8 @@ def forecast_key(environment, candles, x_dates, future_dates, days, paths, seed)
 def load_predictor(device: str) -> KronosPredictor:
     if not SOURCE.is_dir():
         raise FileNotFoundError(f"Kronos source missing: {SOURCE}")
+    from model import Kronos, KronosPredictor, KronosTokenizer
+
     tokenizer = KronosTokenizer.from_pretrained(str(MODELS / "Kronos-Tokenizer-base"))
     model = Kronos.from_pretrained(str(MODELS / "Kronos-small"))
     if device == "auto":
@@ -796,3 +802,5 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+        if args.output.resolve().parent == RUN_ROOTS[1]:
+            archive_and_remove(args.output, RUN_ROOTS[1])

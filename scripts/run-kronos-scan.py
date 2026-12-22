@@ -11,12 +11,21 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 from uuid import uuid4
 
 import pandas as pd
 from ETF_screener.config_loader import get_paths
+from ETF_screener.kronos_history import sync_history
+from ETF_screener.kronos_run_archive import (
+    archive_and_remove,
+    archive_path,
+    archive_run,
+    validate_run,
+    restore_run,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,6 +45,9 @@ def parser_for_scan() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--publish-run", type=Path, help="Publish an already completed dated run without forecasting again")
+    parser.add_argument("--migrate-archive", action="store_true", help="Copy completed run folders into SQLite")
+    parser.add_argument("--dry-run", action="store_true", help="Validate migration without writing")
+    parser.add_argument("--remove-archived", action="store_true", help="Remove verified folders after migration")
     parser.add_argument("--label", help="Safe suffix for the published latest files")
     parser.add_argument("--output-root", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--prices", type=Path)
@@ -181,9 +193,9 @@ def publish_run(
         summary_data["publication_label"] = label
     summary.write_text(json.dumps(summary_data, indent=2, default=str) + "\n", encoding="utf-8")
     if "profit_probability" in frame.columns:
-        qualified = frame.loc[frame.profit_probability >= threshold / 100]
+        qualified = frame.loc[pd.to_numeric(frame.profit_probability, errors="coerce").between(threshold / 100, 1)]
     else:
-        qualified = frame
+        qualified = frame.iloc[:0]
     qualified_file = output / "qualified.csv"
     qualified.to_csv(qualified_file, index=False)
     investing_file = output / "investing.csv"
@@ -214,6 +226,12 @@ def publish_run(
 def main(argv: list[str] | None = None) -> int:
     parser = parser_for_scan()
     args = parser.parse_args(argv)
+    if (args.dry_run or args.remove_archived) and not args.migrate_archive:
+        parser.error("--dry-run and --remove-archived require --migrate-archive")
+    if args.migrate_archive and args.publish_run:
+        parser.error("Choose either migration or publication")
+    if args.dry_run and args.remove_archived:
+        parser.error("Cannot remove folders during a dry run")
     try:
         options = json.loads(args.config.read_text(encoding="utf-8"))
         if not isinstance(options, dict):
@@ -252,6 +270,22 @@ def main(argv: list[str] | None = None) -> int:
         if args.label and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,179}", args.label):
             raise ValueError("label must contain only lowercase letters, digits, and hyphens")
         output_root = args.output_root.resolve()
+        if args.migrate_archive:
+            database = archive_path(output_root)
+            runs = [d for d in sorted(output_root.iterdir()) if d.is_dir()]
+            for directory in runs:
+                validate_run(directory, database)
+                print(f"Validated {directory.name}")
+            if args.dry_run or not runs:
+                return 0
+            for directory in runs:
+                archive_run(directory, database)
+            if args.remove_archived:
+                sync_history(output_root.parent / "history.parquet", (output_root,))
+                for directory in runs:
+                    archive_and_remove(directory, output_root)
+            print(f"Archived {len(runs)} completed Kronos runs to {database}")
+            return 0
         output_root.mkdir(parents=True, exist_ok=True)
         if args.enabled is False:
             print("Kronos scan disabled for this run.")
@@ -265,13 +299,28 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.error(str(exc))
     if args.publish_run:
-        return publish_run(output, output_root, threshold, max_csv_tickers, rank_by_raw_score, args.label)
+        with tempfile.TemporaryDirectory() as temporary:
+            restored = Path(temporary) / output.name
+            try:
+                if output.is_dir():
+                    for name in ("summary.json", "observations.csv"):
+                        restored.mkdir(exist_ok=True)
+                        shutil.copyfile(output / name, restored / name)
+                else:
+                    restore_run(archive_path(output_root), output.name, restored)
+            except FileNotFoundError as exc:
+                print(str(exc), file=sys.stderr)
+                return 1
+            return publish_run(restored, output_root, threshold, max_csv_tickers, rank_by_raw_score, args.label)
     print(f"Starting Kronos scan: {run_id}", flush=True)
     result = subprocess.run(command, cwd=ROOT, check=False)
     if result.returncode:
         print(f"Kronos scan failed with exit code {result.returncode}; no CSV published.", file=sys.stderr)
         return result.returncode
-    return publish_run(output, output_root, threshold, max_csv_tickers, rank_by_raw_score, args.label)
+    code = publish_run(output, output_root, threshold, max_csv_tickers, rank_by_raw_score, args.label)
+    if code == 0:
+        archive_and_remove(output, output_root)
+    return code
 
 
 def run() -> int:

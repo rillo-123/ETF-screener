@@ -1,5 +1,7 @@
 import importlib.util
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -49,7 +51,9 @@ def test_publishes_dated_and_latest_csv_with_probability_filter(tmp_path, monkey
     assert (output_root / "investing.csv").read_text(encoding="utf-8") == (
         "Symbol\nAAPL\nMSFT\n"
     )
-    assert len(list(output_root.glob("*/observations.csv"))) == 1
+    assert not list(output_root.glob("*/observations.csv"))
+    with closing(sqlite3.connect(tmp_path / "runs.sqlite3")) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 1
 
 
 def test_overrides_publish_named_csv_without_editing_json(tmp_path, monkeypatch):
@@ -86,16 +90,19 @@ def test_overrides_publish_named_csv_without_editing_json(tmp_path, monkeypatch)
     assert config_path.read_text(encoding="utf-8") == original_config
     named = output_root / f"latest-{label}.csv"
     assert named.is_file()
+    assert len((output_root / f"latest-qualified-{label}.csv").read_text().splitlines()) == 1
     assert not (output_root / "latest.csv").exists()
     assert (output_root / f"investing-{label}.csv").read_text(encoding="utf-8") == (
         "Symbol\nAAPL\n"
     )
-    dated = next(output_root.glob("*/observations.csv")).parent
+    with closing(sqlite3.connect(tmp_path / "runs.sqlite3")) as connection:
+        dated = output_root / connection.execute("SELECT run_id FROM runs").fetchone()[0]
     assert worker.main([
         "--config", str(config_path), "--output-root", str(output_root),
         "--publish-run", str(dated),
     ]) == 0
     assert named.is_file()
+    assert len((output_root / f"latest-qualified-{label}.csv").read_text().splitlines()) == 1
     assert not (output_root / "latest.csv").exists()
 
 
@@ -217,3 +224,21 @@ def test_locked_latest_csv_keeps_dated_result_for_republish(tmp_path, monkeypatc
     assert (output_root / "latest.csv").read_text(encoding="utf-8") == "old"
     assert "hit" not in worker.pd.read_csv(dated / "observations.csv").columns
     assert "close the file" in capsys.readouterr().err
+
+
+def test_migration_preview_copy_then_explicit_cleanup(tmp_path):
+    worker = _load()
+    root = tmp_path / "runs"
+    args = ["--output-root", str(root), "--migrate-archive"]
+    for ticker in ("AAA", "BBB"):
+        directory = root / ticker
+        directory.mkdir(parents=True)
+        (directory / "summary.json").write_text('{"scored":1}')
+        (directory / "observations.csv").write_text(f"ticker,signal_date\n{ticker},2026-12-18\n")
+    assert worker.main(args + ["--dry-run"]) == 0
+    assert not (tmp_path / "runs.sqlite3").exists()
+    assert worker.main(args) == 0
+    assert (root / "AAA").exists() and (root / "BBB").exists()
+    assert worker.main(args + ["--remove-archived"]) == 0
+    assert not list(root.iterdir())
+    assert set(worker.pd.read_parquet(tmp_path / "history.parquet").ticker) == {"AAA", "BBB"}
