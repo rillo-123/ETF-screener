@@ -36,6 +36,12 @@ limits the share to published output. Replace the account placeholder, verify
 the interface names and inspect the effective configuration with `testparm -s`.
 Global settings affect every share. Keep databases, credentials and models private.
 
+Open **Backtester → Swarm** to replay the circular-hose experiment on Nasdaq
+stocks in the live SQLite price store. The app compares fixed and evolving DNA
+with the same seed and one founder per session for the first 200 sessions.
+The [Swarm rules](../viral-swarm-rules.md) describe the experiment. Daily rent
+defaults to the hose JSON, and the evolution JSON sets mutation factors.
+
 ## How refresh and scoring work
 
 Browse `data/exports` from the project SMB share to find the CSVs and reports.

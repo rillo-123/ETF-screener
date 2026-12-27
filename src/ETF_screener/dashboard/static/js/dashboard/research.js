@@ -278,24 +278,32 @@ function updateResearchEntryDescription() {
 }
 
 function setBacktestWorkspaceMode(mode) {
-  backtestWorkspaceMode = mode === "research" ? "research" : "backtest";
+  backtestWorkspaceMode = ["research", "swarm"].includes(mode) ? mode : "backtest";
   const researchMode = backtestWorkspaceMode === "research";
+  const swarmMode = backtestWorkspaceMode === "swarm";
+  const standardMode = backtestWorkspaceMode === "backtest";
   const toggle = (id, hidden) => document.getElementById(id)?.classList.toggle("hidden", hidden);
-  toggle("backtest-dsl-actions", researchMode);
-  toggle("backtest-strategy-panel", researchMode);
-  toggle("backtest-empty", researchMode);
-  toggle("backtest-content", researchMode || document.getElementById("backtest-content")?.dataset.hasResults !== "1");
+  toggle("backtest-dsl-actions", !standardMode);
+  toggle("backtest-strategy-panel", !standardMode);
+  toggle("backtest-empty", !standardMode || document.getElementById("backtest-content")?.dataset.hasResults === "1");
+  toggle("backtest-content", !standardMode || document.getElementById("backtest-content")?.dataset.hasResults !== "1");
+  toggle("bt-target-experiment", swarmMode);
+  toggle("swarm-panel", !swarmMode);
   toggle("research-actions", !researchMode);
   toggle("research-empty", !researchMode || document.getElementById("research-content")?.dataset.hasResults === "1");
   toggle("research-content", !researchMode || document.getElementById("research-content")?.dataset.hasResults !== "1");
 
   const backtestButton = document.getElementById("bt-mode-backtest");
   const researchButton = document.getElementById("bt-mode-research");
+  const swarmButton = document.getElementById("bt-mode-swarm");
   if (backtestButton) {
-    backtestButton.className = `rounded-md px-3 py-1.5 text-xs font-bold ${researchMode ? "text-slate-600" : "bg-emerald-600 text-white"}`;
+    backtestButton.className = `rounded-md px-3 py-1.5 text-xs font-bold ${standardMode ? "bg-emerald-600 text-white" : "text-slate-600"}`;
   }
   if (researchButton) {
     researchButton.className = `rounded-md px-3 py-1.5 text-xs font-bold ${researchMode ? "bg-violet-600 text-white" : "text-slate-600"}`;
+  }
+  if (swarmButton) {
+    swarmButton.className = `rounded-md px-3 py-1.5 text-xs font-bold ${swarmMode ? "bg-indigo-600 text-white" : "text-slate-600"}`;
   }
 
   const description = document.getElementById("backtest-workspace-description");
@@ -303,9 +311,11 @@ function setBacktestWorkspaceMode(mode) {
   const detail = document.getElementById("target-experiment-description");
   const help = document.getElementById("target-experiment-help");
   if (description) {
-    description.textContent = researchMode
-      ? "Find close-based target windows from every candle or a saved DSLX entry rule."
-      : "Backtest saved DSLX programs or the current DSLX editor draft.";
+    description.textContent = {
+      backtest: "Backtest saved DSLX programs or the current DSLX editor draft.",
+      research: "Find close-based target windows from every candle or a saved DSLX entry rule.",
+      swarm: "Compare fixed and evolving DSLX DNA across historical Nasdaq stocks.",
+    }[backtestWorkspaceMode];
   }
   if (title) title.textContent = researchMode ? "Sliding-window parameters" : "Target quality experiment";
   if (detail) {
@@ -322,6 +332,9 @@ function setBacktestWorkspaceMode(mode) {
   if (researchMode) {
     void loadResearchEntryStrategies();
     updateResearchEntryDescription();
+  }
+  if (swarmMode && window.Plotly && document.getElementById("swarm-chart")?.data) {
+    requestAnimationFrame(() => Plotly.Plots.resize("swarm-chart"));
   }
   if (typeof persistBacktestSettings === "function") {
     persistBacktestSettings();

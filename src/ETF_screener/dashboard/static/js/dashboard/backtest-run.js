@@ -76,7 +76,7 @@ function restoreBacktestSettings() {
   });
 
   setBacktestSourceMode(saved.source_mode === "editor" ? "editor" : "saved");
-  setBacktestWorkspaceMode(saved.workspace_mode === "research" ? "research" : "backtest");
+  setBacktestWorkspaceMode(saved.workspace_mode);
 }
 
 function getBacktestSignalDays() {

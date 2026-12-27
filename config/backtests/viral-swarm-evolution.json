@@ -1,0 +1,10 @@
+{
+  "mutation_probability": 0.5,
+  "mutation_factors": {
+    "atr_min_pct": 0.5,
+    "volume_multiple": 0.1,
+    "rsi_floor": 2,
+    "ema_slope_floor": 0.025,
+    "scan_sessions": 1
+  }
+}

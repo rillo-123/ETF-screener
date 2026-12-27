@@ -216,7 +216,8 @@ def test_tab_bar_visible():
     assert 'id="screen-macd-cross-age"' in html
     assert 'id="screen-rsi-cross-age"' in html
     assert 'id="screen-stoch-cross-age"' in html
-    assert ">Swarm<" not in html
+    assert 'id="bt-mode-swarm"' in html
+    assert 'id="swarm-panel"' in html
     assert ">Swarm Lab<" not in html
     assert ">Churner<" not in html
     assert ">Discovery<" not in html

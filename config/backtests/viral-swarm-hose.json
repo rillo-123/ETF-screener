@@ -1,0 +1,10 @@
+{
+  "initial_virus_energy": 100,
+  "reproduction_energy_threshold": 200,
+  "child_energy": 100,
+  "attached_rent_per_session": 0.5,
+  "max_births_per_parent_per_session": 1,
+  "attached_energy_model": "close_to_close_price_return",
+  "host_capacities_to_test": [1, 3],
+  "mutation_enabled": false
+}

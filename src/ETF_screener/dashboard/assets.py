@@ -28,6 +28,7 @@ DASHBOARD_SCRIPTS = (
     "dashboard/backtest-race.js",
     "dashboard/backtest-charts.js",
     "dashboard/backtest-run.js",
+    "dashboard/swarm.js",
     "dashboard.js",
 )
 
