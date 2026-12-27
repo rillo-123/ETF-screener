@@ -5,10 +5,11 @@ from __future__ import annotations
 import argparse
 import csv
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import hashlib
 import json
 import logging
+import math
 from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
@@ -24,13 +25,17 @@ import pandas as pd
 from ETF_screener.config_loader import get_paths
 from ETF_screener.database import ETFDatabase
 from ETF_screener.dslx import DSLXProgramInterpreter, DSLXError
+from ETF_screener.kronos_candidates import _eligible_catalogue_entry
+from ETF_screener.kronos_history import lock_kronos_file
 from ETF_screener.market_data_service import MarketDataRefresher
+from ETF_screener.market_sessions import session_on_or_before
 
 
 CONFIG_SCHEMA_VERSION = "continuous_runner_v1"
 CSV_SCHEMA_VERSION = "continuous_matches_v1"
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "continuous_runner.json"
+NASDAQ_STOCK_LIST = PROJECT_ROOT / "data" / "exports" / "nasdaq-stocks-only.json"
 UNIVERSE_FILES = {
     "xetra": PROJECT_ROOT / "config" / "xetra.json",
     "nasdaq": PROJECT_ROOT / "config" / "nasdaq.json",
@@ -57,6 +62,9 @@ CSV_COLUMNS = (
     "rsi",
     "candles_json",
 )
+PROSPECT_LIMIT = 20
+PROSPECT_RANKING = "median_local_turnover_20_v1"
+PROSPECT_TURNOVER = "median_turnover_20d"
 LOGGER = logging.getLogger(__name__)
 
 
@@ -426,10 +434,15 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     _atomic_write_text(path, json.dumps(payload, indent=2, default=str) + "\n")
 
 
-def _metadata_tickers(path: Path) -> list[str]:
+def _metadata_tickers(path: Path, *, nasdaq_equities_only: bool = False) -> list[str]:
     payload = json.loads(path.read_text(encoding="utf-8"))
-    if isinstance(payload, dict) and isinstance(payload.get("tickers"), list):
-        values: Iterable[object] = payload["tickers"]
+    if nasdaq_equities_only:
+        values: Iterable[object] = [
+            ticker for ticker, metadata in payload.items()
+            if isinstance(metadata, dict) and _eligible_catalogue_entry("nasdaq", metadata)
+        ]
+    elif isinstance(payload, dict) and isinstance(payload.get("tickers"), list):
+        values = payload["tickers"]
     elif isinstance(payload, dict):
         values = [
             ticker
@@ -514,18 +527,30 @@ def _job_rows(
 
 
 def publish_match_csv(
-    path: Path, rows: Iterable[dict[str, Any]]
+    path: Path, rows: Iterable[dict[str, Any]], *, latest_per_ticker: bool = False,
+    prospect_limit: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Atomically publish only the newest entry-date snapshot."""
-    materialized = list(rows)
-    newest = max((str(row.get("entry_date", "")) for row in materialized), default="")
-    selected = [row for row in materialized if str(row.get("entry_date", "")) == newest]
+    """Atomically publish the requested snapshot of DSLX matches."""
+    if latest_per_ticker:
+        by_ticker = {}
+        for row in sorted(rows, key=lambda match: (match["signal_age"], match["ticker"])):
+            by_ticker.setdefault(row["ticker"], row)
+        selected = list(by_ticker.values())
+    else:
+        materialized = list(rows)
+        newest = max((str(row.get("entry_date", "")) for row in materialized), default="")
+        selected = [row for row in materialized if str(row.get("entry_date", "")) == newest]
+    columns = CSV_COLUMNS
+    if prospect_limit is not None:
+        selected.sort(key=lambda row: (-(row.get(PROSPECT_TURNOVER) or 0), row["ticker"]))
+        selected = [{**row, "rank": rank} for rank, row in enumerate(selected[:prospect_limit], 1)]
+        columns = ("rank", *CSV_COLUMNS, PROSPECT_TURNOVER)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(f"{path.suffix}.{uuid.uuid4().hex}.tmp")
     try:
         with temporary.open("w", encoding="utf-8", newline="") as handle:
             writer = csv.DictWriter(
-                handle, fieldnames=CSV_COLUMNS, extrasaction="ignore"
+                handle, fieldnames=columns, extrasaction="ignore"
             )
             writer.writeheader()
             writer.writerows(selected)
@@ -661,24 +686,32 @@ class ContinuousRunner:
         return summaries, errors
 
     def _run_job(
-        self, job: DSLXJob, scan_time: str
+        self, job: DSLXJob, scan_time: str, *, market_date: str | None = None,
+        prospects: bool = False,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         source = job.file.read_text(encoding="utf-8")
-        catalogue_tickers = _metadata_tickers(UNIVERSE_FILES[job.scan_scope])
+        nasdaq_equities_only = prospects and job.scan_scope == "nasdaq"
+        catalogue_path = UNIVERSE_FILES[job.scan_scope]
+        if nasdaq_equities_only and NASDAQ_STOCK_LIST.is_file():
+            catalogue_path = NASDAQ_STOCK_LIST
+        catalogue_tickers = _metadata_tickers(
+            catalogue_path, nasdaq_equities_only=nasdaq_equities_only and catalogue_path != NASDAQ_STOCK_LIST,
+        )
+        blacklist = _blacklist_tickers()
         tickers = [
-            ticker for ticker in catalogue_tickers if ticker not in _blacklist_tickers()
+            ticker for ticker in catalogue_tickers if ticker not in blacklist
         ]
         with ETFDatabase(db_path=get_paths()["data"]["etf_db"]) as database:
-            latest_by_ticker = database.get_ticker_latest_dates()
-            required_market_date = max(
-                (
-                    str(latest_by_ticker[ticker])
-                    for ticker in tickers
-                    if ticker in latest_by_ticker
-                ),
-                default=None,
-            )
-            loaded = database.get_ohlcv_frames(tickers)
+            required_market_date = market_date
+            if required_market_date is None:
+                latest_by_ticker = database.get_ticker_latest_dates()
+                required_market_date = max(
+                    (str(latest_by_ticker[ticker]) for ticker in tickers if ticker in latest_by_ticker),
+                    default=None,
+                )
+                loaded = database.get_ohlcv_frames(tickers)
+            else:
+                loaded = database.get_ohlcv_frames(tickers, end_date=required_market_date)
         fresh: dict[str, pd.DataFrame] = {}
         stale: list[str] = []
         for ticker, frame in loaded.items():
@@ -707,6 +740,14 @@ class ContinuousRunner:
             scan_time=scan_time,
             required_market_date=required_market_date,
         )
+        if prospects:
+            turnover = {}
+            for ticker in {row["ticker"] for row in rows}:
+                recent = fresh[ticker].tail(20)
+                value = float((recent["close"] * recent["volume"]).median())
+                turnover[ticker] = value if len(recent) == 20 and math.isfinite(value) else None
+            for row in rows:
+                row[PROSPECT_TURNOVER] = turnover[row["ticker"]]
         result = {
             "job_name": job.name,
             "strategy_file": str(job.file.relative_to(PROJECT_ROOT)).replace("\\", "/"),
@@ -848,6 +889,64 @@ class ContinuousRunner:
             self.stop_event.wait(wait_seconds)
         self._write_status(phase="stopped", next_cycle_at=None)
         return 0
+
+
+def publish_completed_compression(data: Path, universe: str) -> int | None:
+    """Publish the compression scan for one market's last completed refresh."""
+    sessions_path = data.parent / "logs" / "database-refresh-sessions.json"
+    if not sessions_path.is_file():
+        return None
+    lock_target = data / "continuous" / f"compression-export-{universe}.json"
+    lock_target.parent.mkdir(parents=True, exist_ok=True)
+    with lock_kronos_file(lock_target):
+        sessions = json.loads(sessions_path.read_text(encoding="utf-8"))
+        raw_date = sessions.get("sessions", {}).get(universe)
+        db_path = Path(get_paths()["data"]["etf_db"]).resolve()
+        if not raw_date or not sessions.get("database") or Path(sessions["database"]).resolve() != db_path:
+            return None
+        market_date = session_on_or_before(universe, date.fromisoformat(raw_date)).isoformat()
+        config = load_runner_config()
+        job = next(
+            (job for job in config.jobs
+             if job.scan_scope == universe and job.file.name == "ha_compression_breakout.dslx"),
+            None,
+        )
+        if job is None:
+            raise ContinuousRunnerConfigError(f"No {universe} ha_compression_breakout.dslx job is configured")
+        strategy_sha = hashlib.sha256(job.file.read_text(encoding="utf-8").encode("utf-8")).hexdigest()
+        stock_catalogue = (NASDAQ_STOCK_LIST if universe == "nasdaq" and NASDAQ_STOCK_LIST.is_file()
+                           else UNIVERSE_FILES[universe])
+        stock_catalogue_sha = hashlib.sha256(stock_catalogue.read_bytes()).hexdigest()
+        root = data / "exports" / "scans" / "dslx"
+        output = root / universe
+        csv_path = output / "latest.csv"
+        summary_path = output / "latest-summary.json"
+        if csv_path.is_file() and summary_path.is_file():
+            saved = json.loads(summary_path.read_text(encoding="utf-8"))
+            if (saved.get("required_market_date") == market_date
+                    and saved.get("strategy_sha256") == strategy_sha
+                    and saved.get("stock_catalogue_sha256") == stock_catalogue_sha
+                    and saved.get("ranking") == PROSPECT_RANKING
+                    and saved.get("prospect_limit") == PROSPECT_LIMIT):
+                return None
+        result, rows = ContinuousRunner(config)._run_job(
+            job, _iso_now(), market_date=market_date, prospects=True
+        )
+        if not result["fresh_symbols"]:
+            raise RuntimeError(f"No {universe} prices found for completed session {market_date}")
+        published = publish_match_csv(csv_path, rows, latest_per_ticker=True, prospect_limit=PROSPECT_LIMIT)
+        del result["matches"]
+        _atomic_write_json(summary_path, {
+            **result, "ranking": PROSPECT_RANKING, "prospect_limit": PROSPECT_LIMIT,
+            "stock_catalogue_sha256": stock_catalogue_sha,
+            "turnover_unit": "local quote currency",
+            "matching_tickers": len({row["ticker"] for row in rows}), "published_matches": len(published),
+        })
+        legacy = root / "ha_compression_breakout"
+        if universe == "nasdaq" and legacy.is_dir():
+            for path in (csv_path, summary_path):
+                _atomic_write_text(legacy / path.name, path.read_text(encoding="utf-8"))
+        return len(published)
 
 
 def _install_signal_handlers(stop_event: threading.Event) -> None:

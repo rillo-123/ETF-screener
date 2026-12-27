@@ -3318,13 +3318,11 @@ def test_on_demand_fetch_persists():
 
 def test_database_path_consistency():
     """Verify the dashboard is hitting the same database file as the rest of the app."""
+    from ETF_screener.config_loader import get_paths
     from ETF_screener.dashboard.app_fast import get_db
 
     db = get_db()
-    expected_path = "data/etf_db/etfs.db"
-    assert (
-        str(db.db_path).replace("\\", "/").endswith(expected_path)
-    ), f"Expected DB path to end with {expected_path}, got {db.db_path}"
+    assert db.db_path.resolve() == Path(get_paths()["data"]["etf_db"]).resolve()
 
 
 def _make_recent_entry_result(age: int = 2) -> pd.DataFrame:

@@ -24,6 +24,7 @@ MODELS = ROOT / "data" / "kronos" / "models"
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(SOURCE))
 
+from ETF_screener.config_loader import sqlite_price_database  # noqa: E402
 from ETF_screener.dslx import DSLXProgramInterpreter  # noqa: E402
 from ETF_screener.kronos_candidates import (  # noqa: E402
     CATALOGUES,
@@ -49,8 +50,17 @@ PRICE_COLUMNS = ("Open", "High", "Low", "Close")
 CALIBRATION_METHOD_VERSION = 3
 
 
-def load_frame(path: Path) -> pd.DataFrame:
-    frame = pd.read_parquet(path)
+def load_frame(path: Path, *, database_ticker: str | None = None) -> pd.DataFrame:
+    if database_ticker is None and path.name.endswith("_data.parquet"):
+        database = sqlite_price_database(path.parent)
+        if database is not None:
+            path, database_ticker = database, path.name.removesuffix("_data.parquet")
+    if database_ticker is None:
+        frame = pd.read_parquet(path)
+    else:
+        from ETF_screener.database import read_ohlcv
+
+        frame = read_ohlcv(path, database_ticker)
     required = ("Date", *PRICE_COLUMNS)
     missing = [column for column in required if column not in frame]
     if missing:
@@ -164,6 +174,7 @@ def candidate_indexes(frame: pd.DataFrame, args: argparse.Namespace) -> list[int
 def historical_universe_snapshots(args: argparse.Namespace) -> list[tuple]:
     """Select each backtest cohort using only prices known on its signal date."""
     catalogue = json.loads((ROOT / "config" / CATALOGUES[args.universe]).read_text())
+    database = sqlite_price_database(args.prices)
     frames = {}
     for ticker, item in catalogue.items():
         symbol = str(ticker).upper()
@@ -172,9 +183,11 @@ def historical_universe_snapshots(args: argparse.Namespace) -> list[tuple]:
         ):
             continue
         path = args.prices / f"{symbol.lower()}_data.parquet"
-        if path.is_file():
+        if database is not None or path.is_file():
             try:
-                frames[symbol] = load_frame(path)
+                frame = load_frame(path)
+                if not frame.empty:
+                    frames[symbol] = frame
             except (OSError, ValueError, KeyError, TypeError):
                 continue
     print(f"Loaded {len(frames)} local histories for dated selection", flush=True)
@@ -398,6 +411,7 @@ def main() -> None:
     parser.add_argument("--reuse-observations", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--prices", type=Path, default=ROOT / "data" / "parquet")
+    parser.add_argument("--price-db", type=Path, help="Read prices from SQLite for an explicit ticker score")
     parser.add_argument(
         "--forecast-cache", type=Path, default=MODELS.parent / "forecast-cache.sqlite3"
     )
@@ -445,6 +459,8 @@ def main() -> None:
         parser.error("choose either --tickers or --universe")
     if args.reuse_observations and args.mode != "backtest":
         parser.error("--reuse-observations applies only to backtest")
+    if args.price_db is not None and (args.mode != "score" or not args.tickers):
+        parser.error("--price-db requires score mode with --tickers")
     interpreter = (
         DSLXProgramInterpreter(args.dslx.read_text(encoding="utf-8-sig"))
         if args.dslx
@@ -553,7 +569,10 @@ def main() -> None:
         if historical_work is None:
             work = []
             for ticker in args.tickers:
-                frame = load_frame(args.prices / f"{ticker.lower()}_data.parquet")
+                if args.price_db is None:
+                    frame = load_frame(args.prices / f"{ticker.lower()}_data.parquet")
+                else:
+                    frame = load_frame(args.price_db, database_ticker=ticker)
                 work.extend(
                     (ticker, frame, index, candidate_details.get(ticker.upper()))
                     for index in candidate_indexes(frame, args)

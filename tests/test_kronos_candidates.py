@@ -122,6 +122,7 @@ def test_scan_candidates_filters_and_ranks_local_histories(tmp_path):
 
 
 def test_refreshed_ticker_requires_exact_date_and_current_catalogue(tmp_path):
+    from ETF_screener.database import ETFDatabase
     from ETF_screener.kronos_candidates import eligible_refreshed_ticker
 
     catalogue = tmp_path / "nasdaq.json"
@@ -132,15 +133,43 @@ def test_refreshed_ticker_requires_exact_date_and_current_catalogue(tmp_path):
         "Close": [10 + i / 100 for i in range(len(dates))],
         "Volume": 200000,
     })
-    frame.to_parquet(tmp_path / "aaa_data.parquet")
+    price_db = tmp_path / "prices.sqlite3"
+    with ETFDatabase(db_path=str(price_db)) as database:
+        database.insert_dataframe(frame, "AAA")
     options = dict(lookback=70, min_turnover=1000000, min_price=5,
                    min_volume_ratio=1, max_drawdown_pct=20, min_20d_return_pct=0,
                    min_range_pct=2)
 
     def check(day):
-        return eligible_refreshed_ticker("nasdaq", "AAA", day, tmp_path, tmp_path, options)
+        return eligible_refreshed_ticker("nasdaq", "AAA", day, price_db, tmp_path, options)
 
     assert check("2026-12-18") is not None
-    assert check("2026-12-17") is None
+    assert check("2026-12-17") is not None
+    assert check("2026-12-19") is None
     catalogue.write_text("{}")
     assert check("2026-12-18") is None
+
+
+def test_live_history_uses_parquet_for_warmup_and_requires_sqlite_session(tmp_path):
+    from ETF_screener.database import ETFDatabase, read_kronos_history
+
+    dates = pd.bdate_range(end="2026-12-23", periods=270)
+    older = pd.DataFrame({
+        "Date": dates, "Open": 100., "High": 101., "Low": 99., "Close": 100.,
+        "Volume": 200000,
+    })
+    older.to_parquet(tmp_path / "aaa_data.parquet")
+    latest = older.iloc[-252:-1].copy()
+    latest["Close"] = 100.5
+    db_path = tmp_path / "prices.sqlite3"
+    with ETFDatabase(db_path=str(db_path)) as database:
+        database.insert_dataframe(latest, "AAA")
+    wanted = dates[-2].date().isoformat()
+    result = read_kronos_history(db_path, "AAA", wanted, tmp_path, 256)
+    assert len(result) == 269
+    assert result.iloc[0].Close == 100
+    assert result.iloc[-1].Close == 100.5
+    assert result.iloc[-1].Date == dates[-2]
+    unavailable = read_kronos_history(db_path, "AAA", "2026-12-23", tmp_path, 256)
+    assert unavailable.iloc[-1].Date == dates[-2]
+    assert len(unavailable) < 256

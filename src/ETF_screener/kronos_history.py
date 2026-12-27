@@ -31,7 +31,7 @@ SETTING_KEYS = (
 
 
 @contextmanager
-def _locked(path: Path):
+def lock_kronos_file(path: Path):
     """Serialize writers without leaving a stale lock after process exit."""
     lock_path = path.with_suffix(".lock")
     with lock_path.open("a+b") as handle:
@@ -102,7 +102,7 @@ def sync_history(
     Existing rows remain when their source run directory is removed.
     """
     history_path.parent.mkdir(parents=True, exist_ok=True)
-    with _locked(history_path):
+    with lock_kronos_file(history_path):
         existing = pd.read_parquet(history_path) if history_path.is_file() else pd.DataFrame()
         known = (
             set(existing["run_source"].astype(str) + "/" + existing["run_id"].astype(str))

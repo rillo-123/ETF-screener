@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import csv
-from contextlib import closing
+from contextlib import closing, contextmanager
 import io
 import json
+import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -57,8 +58,60 @@ def _connect(path: Path) -> sqlite3.Connection:
             content BLOB NOT NULL,
             PRIMARY KEY (run_id, name)
         );
+        CREATE TABLE IF NOT EXISTS published_csv_snapshots (
+            filename TEXT NOT NULL,
+            session TEXT,
+            published_at_utc TEXT NOT NULL,
+            modified_ns INTEGER NOT NULL,
+            content BLOB NOT NULL,
+            UNIQUE (filename, modified_ns, content)
+        );
+        CREATE INDEX IF NOT EXISTS idx_published_csv_session
+            ON published_csv_snapshots(filename, session, modified_ns DESC);
     """)
     return connection
+
+
+def archive_published_csv(path: Path, summary_path: Path) -> None:
+    """Commit an exact copy of the current ranking before its replacement."""
+    try:
+        with path.open("rb") as file:
+            content = file.read()
+            modified_ns = os.fstat(file.fileno()).st_mtime_ns
+    except FileNotFoundError:
+        return
+
+    rows = csv.DictReader(io.StringIO(content.decode("utf-8-sig", errors="replace")))
+    session = max((row["signal_date"] for row in rows if row.get("signal_date")), default=None)
+    if session is None:
+        try:
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            summary = {}
+        session = summary.get("session") or (summary.get("candidate_selection") or {}).get(
+            "newest_market_date"
+        )
+
+    published_at = datetime.fromtimestamp(modified_ns / 1_000_000_000, timezone.utc)
+    with closing(_connect(archive_path(path.parent))) as connection, connection:
+        connection.execute(
+            """INSERT INTO published_csv_snapshots
+               (filename, session, published_at_utc, modified_ns, content)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(filename, modified_ns, content) DO NOTHING""",
+            (path.name, session, published_at.isoformat(), modified_ns, content),
+        )
+
+
+@contextmanager
+def preserve_published_csv(path: Path, summary_path: Path):
+    """Serialize archiving and replacing a published ranking."""
+    from ETF_screener.kronos_history import lock_kronos_file
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_kronos_file(path):
+        archive_published_csv(path, summary_path)
+        yield
 
 
 def _number(value: str | None, kind: type[int] | type[float]):

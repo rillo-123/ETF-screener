@@ -2,13 +2,83 @@
 
 import sqlite3
 import time
+from contextlib import closing
 from datetime import date
 from pathlib import Path
 from typing import Optional
 
 import pandas as pd
 
-from ETF_screener.config_loader import get_paths
+from ETF_screener.config_loader import get_paths, sqlite_price_database
+
+
+ADDITIONAL_PRICE_FIELDS = (
+    "EMA_5", "RSI", "MACD", "MACD_Signal", "MACD_Hist", "TSI", "TSI_Signal",
+    "st_10_4", "st_is_green", "st_10_4_is_green", "st_is_flat", "st_is_near_flat",
+    "st_10_4_is_flat", "st_10_4_is_near_flat", "st", "Recent_High", "Pullback_Pct",
+    "EMA_Distance_Pct", "In_Uptrend",
+)
+PRICE_FRAME_FIELDS = (
+    "Date", "Open", "High", "Low", "Close", "Volume", "Dividends", "EMA_50",
+    "Supertrend", "ST_Upper", "ST_Lower", "Signal", *ADDITIONAL_PRICE_FIELDS,
+)
+
+
+def read_ohlcv(db_path: Path, ticker: str) -> pd.DataFrame:
+    """Read an instrument's candles without initializing or writing to the database."""
+    uri = f"{db_path.resolve().as_uri()}?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=30)) as conn:
+        return pd.read_sql_query(
+            """SELECT date AS Date, open AS Open, high AS High, low AS Low,
+                      close AS Close, volume AS Volume
+               FROM etf_data WHERE ticker = ? ORDER BY date""",
+            conn,
+            params=(ticker.upper(),),
+            parse_dates=["Date"],
+        )
+
+
+def read_price_frame(db_path: Path, ticker: str) -> pd.DataFrame:
+    """Return the complete persisted price frame with familiar column names."""
+    uri = f"{db_path.resolve().as_uri()}?mode=ro"
+    fields = ", ".join(f"{name.lower()} AS {name}" for name in PRICE_FRAME_FIELDS)
+    with closing(sqlite3.connect(uri, uri=True, timeout=30)) as conn:
+        return pd.read_sql_query(
+            f"SELECT {fields} FROM etf_data WHERE ticker = ? ORDER BY date",
+            conn, params=(ticker.upper(),), parse_dates=["Date"],
+        )
+
+
+def list_price_symbols(db_path: Path) -> list[str]:
+    uri = f"{db_path.resolve().as_uri()}?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=30)) as conn:
+        return [ticker for (ticker,) in conn.execute("SELECT DISTINCT ticker FROM etf_data ORDER BY ticker")]
+
+
+def read_kronos_history(
+    db_path: Path, ticker: str, session: str, parquet: Path | None, min_bars: int,
+) -> pd.DataFrame:
+    """Use SQLite for the signal session and Parquet for missing warm-up history."""
+    frame = read_ohlcv(db_path, ticker)
+    date_limit = pd.Timestamp(session)
+    frame = frame.loc[frame["Date"] <= date_limit]
+    required = ["Date", "Open", "High", "Low", "Close"]
+    frame = frame.dropna(subset=required)
+    if (frame.empty or frame["Date"].iloc[-1] != date_limit
+            or len(frame) >= min_bars or parquet is None):
+        return frame
+    if sqlite_price_database(parquet) == db_path.resolve():
+        return frame
+
+    history = parquet / f"{ticker.lower()}_data.parquet"
+    if not history.is_file():
+        return frame
+    older = pd.read_parquet(history, columns=[*required, "Volume"])
+    older["Date"] = pd.to_datetime(older["Date"])
+    older = older.loc[older["Date"] < frame["Date"].iloc[0]].dropna(subset=required)
+    return pd.concat([older, frame], ignore_index=True).sort_values("Date").drop_duplicates(
+        "Date", keep="last"
+    )
 
 
 class ETFDatabase:
@@ -19,7 +89,7 @@ class ETFDatabase:
         Initialize database connection.
 
         Args:
-            db_path: Path to SQLite database file (default: data/etf_db/etfs.db)
+            db_path: Path to the SQLite database file. Defaults to the configured path.
         """
         if db_path is None:
             db_path = get_paths()["data"]["etf_db"]
@@ -118,6 +188,7 @@ class ETFDatabase:
                 "dividends": "REAL DEFAULT 0",
                 "revision": "INTEGER NOT NULL DEFAULT 0",
                 "last_written_at": "TIMESTAMP",
+                **{name.lower(): "REAL" for name in ADDITIONAL_PRICE_FIELDS},
             },
         )
 
@@ -278,6 +349,7 @@ class ETFDatabase:
             df: DataFrame with columns: Date, Open, High, Low, Close, Volume, etc.
             ticker: ETF ticker symbol
         """
+        extra_fields = tuple(name for name in ADDITIONAL_PRICE_FIELDS if name in df.columns)
         data_to_insert = []
         for _, row in df.iterrows():
             # Standardize date to YYYY-MM-DD
@@ -307,17 +379,21 @@ class ETFDatabase:
                     row.get("ST_Upper"),
                     row.get("ST_Lower"),
                     row.get("Signal", 0),
+                    *(row.get(name) for name in extra_fields),
                 )
             )
 
         def _write(conn: sqlite3.Connection) -> None:
             cursor = conn.cursor()
+            fields = "".join(f", {name.lower()}" for name in extra_fields)
+            placeholders = ", ?" * len(extra_fields)
+            updates = "".join(f"{name.lower()} = excluded.{name.lower()},\n" for name in extra_fields)
             cursor.executemany(
-                """
+                f"""
                 INSERT INTO etf_data
                 (ticker, date, open, high, low, close, dividends, volume, ema_50, supertrend,
-                 st_upper, st_lower, signal)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 st_upper, st_lower, signal{fields})
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{placeholders})
                 ON CONFLICT(ticker, date) DO UPDATE SET
                     open = excluded.open,
                     high = excluded.high,
@@ -330,7 +406,7 @@ class ETFDatabase:
                     st_upper = excluded.st_upper,
                     st_lower = excluded.st_lower,
                     signal = excluded.signal,
-                    revision = etf_data.revision + CASE WHEN
+                    {updates}revision = etf_data.revision + CASE WHEN
                         etf_data.open IS NOT excluded.open OR
                         etf_data.high IS NOT excluded.high OR
                         etf_data.low IS NOT excluded.low OR
@@ -388,6 +464,7 @@ class ETFDatabase:
         tickers: list[str] | tuple[str, ...],
         *,
         chunk_size: int = 400,
+        end_date: str | None = None,
     ) -> dict[str, pd.DataFrame]:
         """Load screening columns for many tickers with a bounded query count.
 
@@ -405,13 +482,15 @@ class ETFDatabase:
         for offset in range(0, len(normalized), safe_chunk_size):
             chunk = normalized[offset : offset + safe_chunk_size]
             placeholders = ",".join("?" for _ in chunk)
+            cutoff = "AND date <= ?" if end_date is not None else ""
             query = f"""
                 SELECT ticker, date, open, high, low, close, volume
                 FROM etf_data
-                WHERE ticker IN ({placeholders})
+                WHERE ticker IN ({placeholders}) {cutoff}
                 ORDER BY ticker, date
             """
-            batches.append(pd.read_sql_query(query, conn, params=chunk))
+            params = [*chunk, end_date] if end_date is not None else chunk
+            batches.append(pd.read_sql_query(query, conn, params=params))
 
         populated_batches = [batch for batch in batches if not batch.empty]
         if not populated_batches:
@@ -815,6 +894,8 @@ class ETFDatabase:
         Returns:
             Number of records deleted
         """
+        if sqlite_price_database() == self.db_path.resolve():
+            return 0
         retention_days = int(days_to_keep)
         if retention_days < 1:
             raise ValueError("days_to_keep must be at least 1")

@@ -8,6 +8,8 @@
     "max_seconds": 900
   },
   "universes": [
+    "xetra",
+    "sweden",
     "nasdaq"
   ],
   "refresh": {
@@ -22,6 +24,16 @@
       "name": "nasdaq_compression_breakout",
       "file": "ha_compression_breakout.dslx",
       "scan_scope": "nasdaq"
+    },
+    {
+      "name": "xetra_compression_breakout",
+      "file": "ha_compression_breakout.dslx",
+      "scan_scope": "xetra"
+    },
+    {
+      "name": "sweden_compression_breakout",
+      "file": "ha_compression_breakout.dslx",
+      "scan_scope": "sweden"
     }
   ],
   "outputs": {

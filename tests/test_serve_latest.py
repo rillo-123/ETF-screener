@@ -25,6 +25,7 @@ def test_http_paths_and_missing_csv(tmp_path, monkeypatch):
     from io import BytesIO
 
     monkeypatch.setattr(view, "LATEST", tmp_path / "latest.csv")
+    monkeypatch.setattr(view, "EXPORTS", tmp_path)
 
     class Request:
         def makefile(self, *args):
@@ -45,3 +46,9 @@ def test_http_paths_and_missing_csv(tmp_path, monkeypatch):
     assert b"404" in get("/private")
     assert get("/latest.csv").endswith(view.LATEST.read_bytes())
     assert b"<td>AAA</td>" in get("/")
+    xetra = tmp_path / "xetra"
+    xetra.mkdir()
+    (xetra / "latest.csv").write_bytes(b"ticker\nSAP.DE\n")
+    assert get("/xetra/latest.csv").endswith(b"ticker\nSAP.DE\n")
+    assert b"Latest Xetra DSLX prospects" in get("/xetra/")
+    assert b"<td>SAP.DE</td>" in get("/xetra/")

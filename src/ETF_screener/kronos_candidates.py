@@ -12,6 +12,9 @@ import re
 import numpy as np
 import pandas as pd
 
+from ETF_screener.config_loader import sqlite_price_database
+from ETF_screener.database import read_kronos_history, read_ohlcv
+
 CATALOGUES = {
     "nasdaq": "nasdaq.json",
     "sweden": "sweden.json",
@@ -155,9 +158,11 @@ def eligible_refreshed_ticker(
     market: str,
     ticker: str,
     session: str,
-    prices: Path,
+    price_db: Path,
     config_dir: Path,
     options: dict,
+    *,
+    parquet: Path | None = None,
 ) -> dict | None:
     """Apply the live candidate gate to one ticker at the exact session date."""
     if market not in CATALOGUES or not TICKER_RE.fullmatch(ticker):
@@ -167,14 +172,10 @@ def eligible_refreshed_ticker(
     item = catalogue.get(ticker)
     if not isinstance(item, dict) or not _eligible_catalogue_entry(market, item):
         return None
-    path = prices / f"{ticker.lower()}_data.parquet"
-    if not path.is_file():
-        return None
-    frame = pd.read_parquet(
-        path, columns=["Date", "Open", "High", "Low", "Close", "Volume"]
+    frame = read_kronos_history(
+        price_db, ticker, session, parquet,
+        max(61, int(options["lookback"]), int(options.get("recent_gain_days") or 0) + 1),
     )
-    frame = frame.dropna(subset=["Date", "Open", "High", "Low", "Close"])
-    frame = frame.sort_values("Date").drop_duplicates("Date", keep="last")
     metrics, _ = candidate_metrics(
         frame,
         lookback=int(options["lookback"]),
@@ -242,6 +243,7 @@ def scan_candidates(
     discontinuous_count = 0
     rejections: Counter[str] = Counter()
     total = len(catalogue)
+    database = sqlite_price_database(prices)
     for completed, (ticker, item) in enumerate(catalogue.items()):
         if on_progress is not None and completed % 25 == 0:
             on_progress(completed, total)
@@ -252,14 +254,17 @@ def scan_candidates(
             rejections["catalogue_excluded"] += 1
             continue
         path = prices / f"{symbol.lower()}_data.parquet"
-        if not path.is_file():
+        if database is None and not path.is_file():
             rejections["missing_history"] += 1
             continue
-        local_count += 1
         try:
-            frame = pd.read_parquet(
-                path, columns=["Date", "Open", "High", "Low", "Close", "Volume"]
-            )
+            frame = (read_ohlcv(database, symbol) if database is not None else pd.read_parquet(
+                path, columns=["Date", "Open", "High", "Low", "Close", "Volume"],
+            ))
+            if frame.empty and database is not None:
+                rejections["missing_history"] += 1
+                continue
+            local_count += 1
             frame = frame.dropna(subset=["Date", "Open", "High", "Low", "Close"])
             frame = frame.sort_values("Date").drop_duplicates("Date", keep="last")
             metrics, discontinuous = candidate_metrics(

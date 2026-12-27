@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 from ETF_screener.config_loader import get_paths
 from ETF_screener.market_data_service import MarketDataRefresher
+from ETF_screener.market_sessions import session_on_or_before
 from ETF_screener.storage_probe import verify_external_storage
 from ETF_screener.yfinance_fetcher import YFinanceFetcher
 
@@ -61,16 +62,14 @@ def latest_ready_session(source: str, now: datetime) -> date:
     session = local.date()
     if local.time() < ready_at:
         session -= timedelta(days=1)
-    while session.weekday() >= 5:
-        session -= timedelta(days=1)
-    return session
+    return session_on_or_before(source, session)
 
 
 def manual_intraday_session(now: datetime, completed_session: date) -> date | None:
     """Use today's Nasdaq bar during a manual refresh while trading is open."""
     local = now.astimezone(ZoneInfo("America/New_York"))
     if (
-        local.weekday() < 5
+        session_on_or_before("nasdaq", local.date()) == local.date()
         and time(9, 30) <= local.time() < MARKET_READY["nasdaq"][1]
         and 0 < (local.date() - completed_session).days <= 3
     ):
@@ -113,9 +112,13 @@ def main(*, sleep_prevented: bool | None = None) -> int:
     state_path = ROOT / "logs/database-refresh-sessions.json"
     try:
         state = json.loads(state_path.read_text(encoding="utf-8"))
-        checked = state["sessions"] if state["database"] == db_key else {}
-        if not isinstance(checked, dict):
-            checked = {}
+        checked = {}
+        if state["database"] == db_key and isinstance(state["sessions"], dict):
+            for source, marker in state["sessions"].items():
+                if source in SOURCES:
+                    checked[source] = session_on_or_before(
+                        source, date.fromisoformat(marker)
+                    ).isoformat()
     except (FileNotFoundError, ValueError, KeyError, TypeError):
         checked = {}
 

@@ -381,12 +381,20 @@ def main():
     specs = load_specs(args.output / "strategies")
     config = json.loads(Path("config/nasdaq_focus.json").read_text(encoding="utf-8"))
     tickers = list(dict.fromkeys(config["tickers"]))[:args.limit]
+    from ETF_screener.config_loader import sqlite_price_database
+    from ETF_screener.database import read_ohlcv
+
     root = Path(get_paths()["data"]["parquet"])
+    database = sqlite_price_database(root)
     coverage, excluded = [], []
     for ticker in tickers:
         try:
-            raw = (root / f"{ticker.lower()}_data.parquet").read_bytes()
-            frame = pd.read_parquet(io.BytesIO(raw))
+            if database is None:
+                raw = (root / f"{ticker.lower()}_data.parquet").read_bytes()
+                frame = pd.read_parquet(io.BytesIO(raw))
+            else:
+                frame = read_ohlcv(database, ticker)
+                raw = frame.to_parquet(index=False)
             frame = frame[["Date", "Open", "High", "Low", "Close", "Volume"]].copy()
             frame.Date = pd.to_datetime(frame.Date).dt.tz_localize(None).dt.normalize()
             frame = frame.loc[frame.Date <= AS_OF].reset_index(drop=True)

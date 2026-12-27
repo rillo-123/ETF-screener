@@ -19,6 +19,19 @@ def _load_worker():
     return module
 
 
+def test_refresh_windows_follow_each_markets_calendar():
+    worker = _load_worker()
+    early = datetime(2026, 12, 23, 18, 0, tzinfo=timezone.utc)
+    assert worker.latest_ready_session("xetra", early) == date(2026, 12, 23)
+    assert worker.latest_ready_session("sweden", early) == date(2026, 12, 23)
+    assert worker.latest_ready_session("nasdaq", early) == date(2026, 12, 22)
+
+    late = datetime(2026, 12, 24, 22, 0, tzinfo=timezone.utc)
+    assert worker.latest_ready_session("xetra", late) == date(2026, 12, 23)
+    assert worker.latest_ready_session("sweden", late) == date(2026, 12, 23)
+    assert worker.latest_ready_session("nasdaq", late) == date(2026, 12, 24)
+
+
 def test_manual_intraday_session_only_during_nasdaq_trading():
     worker = _load_worker()
     completed = date(2026, 12, 15)

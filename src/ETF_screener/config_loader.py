@@ -40,6 +40,8 @@ def get_paths(*, validate_storage: bool = True) -> Dict[str, Any]:
             )
         if type(overrides.get("write_parquet_in_local_mode", False)) is not bool:
             raise ValueError("write_parquet_in_local_mode must be true or false")
+        if type(overrides.get("sqlite_price_store", False)) is not bool:
+            raise ValueError("sqlite_price_store must be true or false")
         for key, value in overrides.items():
             if storage_mode == "local" and key == "external_storage_root":
                 continue
@@ -57,6 +59,16 @@ def get_paths(*, validate_storage: bool = True) -> Dict[str, Any]:
     if validate_storage:
         _check_external_storage(_paths_cache)
     return _paths_cache
+
+
+def sqlite_price_database(parquet_dir: str | Path | None = None) -> Path | None:
+    paths = get_paths(validate_storage=False)
+    if not paths.get("sqlite_price_store"):
+        return None
+    configured = Path(paths["data"]["parquet"])
+    if parquet_dir is not None and Path(parquet_dir).resolve() != configured.resolve():
+        return None
+    return Path(paths["data"]["etf_db"]).resolve()
 
 
 def load_command_config(config_file: str = "config/commands.json") -> Dict[str, Any]:

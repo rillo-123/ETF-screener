@@ -108,6 +108,9 @@ class TestETFDatabase:
             "Date",
         ]
         assert frames["ETFA"]["Date"].is_monotonic_increasing
+        cutoff = sample_data["Date"].iloc[4].strftime("%Y-%m-%d")
+        dated = temp_db.get_ohlcv_frames(["ETFA", "ETFB"], chunk_size=1, end_date=cutoff)
+        assert {ticker: len(frame) for ticker, frame in dated.items()} == {"ETFA": 5, "ETFB": 5}
 
     def test_get_latest_date(self, temp_db, sample_data):
         """Test getting latest date."""

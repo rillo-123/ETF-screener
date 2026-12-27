@@ -18,11 +18,11 @@ for the scorer to see new prices. Check the environment before starting workers.
 ```sh
 PYTHONPATH=src .venv/bin/python -c 'import uvicorn, torch, pyarrow, ETF_screener'
 mkdir -p ~/.config/systemd/user
-cp -i deploy/systemd/*.service ~/.config/systemd/user/
+cp -i deploy/systemd/*.service deploy/systemd/*.timer ~/.config/systemd/user/
 systemctl --user daemon-reload
-systemctl --user enable --now etf-dashboard.service etf-market-loop.service etf-kronos.service
-systemctl --user status etf-dashboard.service etf-market-loop.service etf-kronos.service
-journalctl --user -u etf-market-loop.service -u etf-kronos.service -f
+systemctl --user enable --now etf-dashboard.service etf-market-loop.service etf-exports.timer
+systemctl --user status etf-dashboard.service etf-market-loop.service etf-exports.timer
+journalctl --user -u etf-market-loop.service -u etf-exports.service -f
 ```
 
 For unattended operation across logout, an administrator can enable linger
@@ -38,6 +38,30 @@ Global settings affect every share. Keep databases, credentials and models priva
 
 ## How refresh and scoring work
 
+Browse `data/exports` from the project SMB share to find the CSVs and reports.
+`refresh` contains the price refresh progress log and completed sessions.
+`scans/kronos` groups the current Kronos exports by market and includes the
+combined top 20 in `scans/kronos/combined/latest-total.csv`.
+`scans/dslx/<universe>/latest.csv` lists up to 20 compression breakout prospects
+per market. The ranking uses 20-session median turnover in the local quote currency,
+with one match per ticker. The mobile viewer offers separate Xetra, Sweden, and
+Nasdaq pages. The exports timer scans each universe after its own completed
+refresh. The accompanying `latest-summary.json` records the session and coverage.
+The refresh windows open at 18:15 local time in Berlin and Stockholm and 16:45
+in New York. The weekday exchange closures in `config/market-closed-dates.json`
+cover 2026 and 2027. Extend that file when later exchange calendars are available.
+`entry_price` is the DSLX signal candle's close.
+`backtests` groups holdings, equity and logs by run. `benchmarks` contains
+the shadow-run reports. These copies refresh once a minute when
+`etf-exports.timer` is enabled. The original job directories retain the
+checkpoints, models and saved results.
+
+```sh
+cp -i deploy/systemd/etf-exports.service deploy/systemd/etf-exports.timer ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now etf-exports.timer
+```
+
 The loop explicitly selects Xetra, Sweden and Nasdaq. It waits five minutes
 between successful passes and fifteen after failures. On market completion
 it intersects tracked symbols with stored bars for that session and commits
@@ -48,7 +72,14 @@ The serial CPU worker checks each symbol against current filters and retries
 individual failures after five minutes. It publishes up to 20 results as scores
 arrive. A new session starts with empty exports. Check the session and counts
 in the matching summary before relying on the CSV. Default files are Nasdaq,
-with `-xetra` and `-sweden` suffixes for the other markets. Each file is replaced
+with `-xetra` and `-sweden` suffixes for the other markets. The combined
+`latest-total.csv` ranks up to 20 unique ticker symbols using the latest
+session available for each universe. The universe and signal date appear in
+each row. If a symbol appears in multiple universes, its highest score wins.
+If the current sessions have no scored rows, the combined file displays
+the most recent scored sessions with `stale=True`. The worker requires a
+SQLite bar for the signal date and can fill older lookback history from Parquet.
+Each file is replaced
 individually. Avoid running a batch publisher targeting the same files at the
 same time. The queue produces raw scores without calibration, so its qualified
 CSV has headers only. Per-ticker exports under `data/kronos/ticker-runs` are

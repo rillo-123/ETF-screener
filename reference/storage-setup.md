@@ -7,7 +7,7 @@ Configured on 2026-09-06 for the Kingston XS1000 at **F:**.
 | Canonical price history, one Parquet file per ticker | `F:/ETF-screener-data/parquet` |
 | Regenerable backtest, indicator and screen caches | `F:/ETF-screener-data/cache` |
 | Verified database snapshot from before the backfill | `F:/ETF-screener-data/backups/etfs-before-history.db` |
-| Working SQLite database | `data/etf_db/etfs.db` in the repository |
+| Working SQLite database | `data.etf_db` in `config/paths.json` and local overrides |
 | Code, strategies, lists and exported reports | Their existing repository locations |
 
 The small working database stays on the internal drive. Large Parquet histories

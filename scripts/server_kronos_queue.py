@@ -9,11 +9,14 @@ import os
 import re
 import sqlite3
 import subprocess
+import tempfile
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
+
+from ETF_screener.kronos_run_archive import preserve_published_csv
 
 ROOT = Path(__file__).resolve().parents[1]
 QUEUE = ROOT / "data/kronos/scan-queue.sqlite3"
@@ -90,21 +93,41 @@ def enqueue_session(source, session, tickers, path=QUEUE):
                 _enqueue(db, source, ticker, session)
 
 
-def configured_prices() -> Path:
+def configured_price_db() -> Path:
     from ETF_screener.config_loader import get_paths
 
-    path = Path(get_paths()["data"]["parquet"])
+    path = Path(get_paths()["data"]["etf_db"])
     return path if path.is_absolute() else ROOT / path
 
 
+def configured_parquet() -> Path:
+    from ETF_screener.config_loader import get_paths
+
+    return ROOT / Path(get_paths()["data"]["parquet"])
+
+
 def eligible_ticker(
-    source: str, ticker: str, session: str, prices: Path, options: dict
+    source: str, ticker: str, session: str, price_db: Path, options: dict
 ) -> dict | None:
     from ETF_screener.kronos_candidates import eligible_refreshed_ticker
 
     return eligible_refreshed_ticker(
-        source, ticker, session, prices, ROOT / "config", options
+        source, ticker, session, price_db, ROOT / "config", options,
+        parquet=configured_parquet(),
     )
+
+
+@contextmanager
+def scoring_prices(ticker: str, session: str, price_db: Path, options: dict):
+    from ETF_screener.database import read_kronos_history
+
+    frame = read_kronos_history(
+        price_db, ticker, session, configured_parquet(), int(options["lookback"]),
+    )
+    with tempfile.TemporaryDirectory(prefix="kronos-live-prices-") as directory:
+        path = Path(directory)
+        frame.to_parquet(path / f"{ticker.lower()}_data.parquet", index=False)
+        yield path
 
 
 def score_command(
@@ -164,19 +187,64 @@ def _csv_text(rows: list[dict], fields: list[str]) -> str:
     return stream.getvalue()
 
 
-def publish_latest(db: sqlite3.Connection, source: str, options: dict) -> int:
+def _latest_scores(db: sqlite3.Connection, source: str) -> tuple[str | None, list[dict]]:
     session = db.execute(
         "SELECT MAX(session) FROM (SELECT session FROM ticker_scores WHERE source=? "
         "UNION ALL SELECT session FROM market_sessions WHERE source=?)", (source, source)
     ).fetchone()[0]
     if session is None:
-        return 0
+        return None, []
     rows = [
         json.loads(item[0]) for item in db.execute(
             "SELECT row_json FROM ticker_scores WHERE source=? AND session=?",
             (source, session),
         )
     ]
+    return session, rows
+
+
+def publish_total(db: sqlite3.Connection, options: dict) -> int:
+    """Rank the latest session from each universe and publish up to 20 symbols."""
+    candidates = []
+    for source in sorted(SOURCES):
+        session, rows = _latest_scores(db, source)
+        candidates.extend(
+            {**row, "universe": source, "signal_date": session, "stale": False} for row in rows
+        )
+    if not candidates:
+        # Distinguish the last scored shortlist from a genuinely fresh scan.
+        for source, session, payload in db.execute(
+            "SELECT source, session, row_json FROM ticker_scores AS scores "
+            "WHERE session = (SELECT MAX(session) FROM ticker_scores WHERE source=scores.source)"
+        ):
+            candidates.append({**json.loads(payload), "universe": source,
+                               "signal_date": session, "stale": True})
+
+    ranking = "raw_score" if options.get("rank_by_raw_score", False) else "raw_profit_score"
+    candidates.sort(key=lambda row: (-_number(row.get(ranking)), row["ticker"], row["universe"]))
+    published = []
+    seen = set()
+    for row in candidates:
+        ticker = row["ticker"]
+        if ticker in seen:
+            continue
+        seen.add(ticker)
+        published.append({**row, "rank": len(published) + 1})
+        if len(published) == 20:
+            break
+
+    fields = list(dict.fromkeys(
+        ["rank", "ticker", "universe", "signal_date", "stale"]
+        + [key for row in published for key in row]
+    ))
+    _write_atomic(OUTPUT_ROOT / "latest-total.csv", _csv_text(published, fields))
+    return len(published)
+
+
+def publish_latest(db: sqlite3.Connection, source: str, options: dict) -> int:
+    session, rows = _latest_scores(db, source)
+    if session is None:
+        return 0
     ranking = "raw_score" if options.get("rank_by_raw_score", False) else "raw_profit_score"
     rows.sort(key=lambda row: (-_number(row.get(ranking)), row["ticker"]))
     limit = min(20, max(1, int(options.get("max_csv_tickers", 20))))
@@ -190,22 +258,26 @@ def publish_latest(db: sqlite3.Connection, source: str, options: dict) -> int:
         row for row in published
         if threshold <= _number(row.get("profit_probability")) <= 1
     ]
-    _write_atomic(OUTPUT_ROOT / f"latest{suffix}.csv", _csv_text(published, fields))
-    _write_atomic(
-        OUTPUT_ROOT / f"latest-qualified{suffix}.csv",
-        _csv_text(qualified, fields),
-    )
-    _write_atomic(
-        OUTPUT_ROOT / f"investing{suffix}.csv",
-        _csv_text([{"Symbol": row["ticker"]} for row in published], ["Symbol"]),
-    )
-    _write_atomic(
-        OUTPUT_ROOT / f"latest-summary{suffix}.json",
-        json.dumps({
-            "source": source, "session": session, "scored": len(rows),
-            "published": len(published), "max_csv_tickers": limit,
-        }, indent=2) + "\n",
-    )
+    latest = OUTPUT_ROOT / f"latest{suffix}.csv"
+    latest_summary = OUTPUT_ROOT / f"latest-summary{suffix}.json"
+    with preserve_published_csv(latest, latest_summary):
+        _write_atomic(latest, _csv_text(published, fields))
+        _write_atomic(
+            OUTPUT_ROOT / f"latest-qualified{suffix}.csv",
+            _csv_text(qualified, fields),
+        )
+        _write_atomic(
+            OUTPUT_ROOT / f"investing{suffix}.csv",
+            _csv_text([{"Symbol": row["ticker"]} for row in published], ["Symbol"]),
+        )
+        _write_atomic(
+            latest_summary,
+            json.dumps({
+                "source": source, "session": session, "scored": len(rows),
+                "published": len(published), "max_csv_tickers": limit,
+            }, indent=2) + "\n",
+        )
+    publish_total(db, options)
     return len(published)
 
 
@@ -236,16 +308,17 @@ def run_next(db: sqlite3.Connection) -> bool:
         options = json.loads(CONFIG.read_text(encoding="utf-8"))
         if options.get("enabled") is False:
             raise RuntimeError("Kronos scan is disabled")
-        prices = configured_prices()
-        metrics = eligible_ticker(source, ticker, session, prices, options)
+        price_db = configured_price_db()
+        metrics = eligible_ticker(source, ticker, session, price_db, options)
         score = None
         if metrics is not None:
             parent = RUN_ROOT / source / session
             parent.mkdir(parents=True, exist_ok=True)
             output = parent / f"{ticker}-{uuid4().hex[:8]}"
             print(f"Scoring {source} {ticker} for {session}.", flush=True)
-            command = score_command(ticker, session, prices, output, options)
-            code = subprocess.run(command, cwd=ROOT, check=False).returncode
+            with scoring_prices(ticker, session, price_db, options) as prices:
+                command = score_command(ticker, session, prices, output, options)
+                code = subprocess.run(command, cwd=ROOT, check=False).returncode
             if code:
                 raise RuntimeError(f"Kronos exited with code {code}")
             score = read_score(output, ticker, session)
@@ -291,6 +364,7 @@ def recover_interrupted(db: sqlite3.Connection) -> None:
 def main() -> None:
     with closing(connect()) as db:
         recover_interrupted(db)
+        publish_total(db, json.loads(CONFIG.read_text(encoding="utf-8")))
         print("Serial per-ticker Kronos worker started.", flush=True)
         while True:
             if not run_next(db):

@@ -23,6 +23,7 @@ from ETF_screener.kronos_run_archive import (
     archive_and_remove,
     archive_path,
     archive_run,
+    preserve_published_csv,
     validate_run,
     restore_run,
 )
@@ -203,11 +204,14 @@ def publish_run(
         investing_file, index=False
     )
     suffix = f"-{label}" if label else ""
+    latest = output_root / f"latest{suffix}.csv"
+    latest_summary = output_root / f"latest-summary{suffix}.json"
     try:
-        publish_csv(observations, output_root / f"latest{suffix}.csv")
-        publish_csv(qualified_file, output_root / f"latest-qualified{suffix}.csv")
-        publish_csv(investing_file, output_root / f"investing{suffix}.csv")
-        publish_csv(summary, output_root / f"latest-summary{suffix}.json")
+        with preserve_published_csv(latest, latest_summary):
+            publish_csv(observations, latest)
+            publish_csv(qualified_file, output_root / f"latest-qualified{suffix}.csv")
+            publish_csv(investing_file, output_root / f"investing{suffix}.csv")
+            publish_csv(summary, latest_summary)
     except PermissionError as exc:
         print(
             f"Could not replace the latest Kronos file because another program has it open: {exc}. "

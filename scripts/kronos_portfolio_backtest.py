@@ -6,11 +6,12 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+from uuid import uuid4
 
 import torch
 import pandas as pd
 
-from ETF_screener.config_loader import get_paths
+from ETF_screener.config_loader import get_paths, sqlite_price_database
 from ETF_screener.kronos_candidates import CATALOGUES, TICKER_RE, _eligible_catalogue_entry, candidate_metrics
 from ETF_screener.kronos_forecast_cache import ForecastCache
 from ETF_screener.kronos_outcomes import FRICTION, target_price
@@ -24,12 +25,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class RankingService:
-    def __init__(self, config: dict, prices: Path, output: Path, device: str):
+    def __init__(self, config: dict, prices: Path, output: Path, device: str,
+                 *, catalogue_path: Path | None = None):
         self.config = config
         self.prices = prices
         self.output = output
         self.device = "cuda:0" if device == "auto" and torch.cuda.is_available() else ("cpu" if device == "auto" else device)
-        self.catalogue = json.loads((ROOT / "config" / CATALOGUES[config["universe"]]).read_text(encoding="utf-8"))
+        catalogue_path = catalogue_path or ROOT / "config" / CATALOGUES[config["universe"]]
+        self.catalogue = json.loads(catalogue_path.read_text(encoding="utf-8"))
         self.predictor = None
         self.environment = forecast_environment(self.device)
         self.cache = ForecastCache(output / "forecasts.sqlite3")
@@ -46,12 +49,13 @@ class RankingService:
             if not TICKER_RE.fullmatch(symbol) or not _eligible_catalogue_entry(c["universe"], item):
                 continue
             path = self.prices / f"{symbol.lower()}_data.parquet"
-            if not path.is_file():
+            if not path.is_file() and sqlite_price_database(self.prices) is None:
                 continue
             try:
                 frame = load_frame(path)
                 frame = frame.loc[frame.Date <= date]
-                if frame.empty or (date - frame.Date.iloc[-1]).days > 4:
+                max_age = 0 if c.get("exact_signal_date") else 4
+                if frame.empty or (date - frame.Date.iloc[-1]).days > max_age:
                     continue
                 metrics, _ = candidate_metrics(
                     frame, lookback=c["lookback"], min_turnover=c["min_turnover"],
@@ -69,6 +73,8 @@ class RankingService:
         chosen = eligible[:c["max_stocks"]]
         print(f"{date.date()}: scoring {len(chosen)} of {len(eligible)} eligible tickers", flush=True)
         if not chosen:
+            if c.get("allow_empty_ranking"):
+                return pd.DataFrame(columns=["ticker", "signal_date", "raw_score"])
             raise ValueError(f"No eligible {c['universe']} tickers on {date.date()}")
         rows = []
         for number, (ticker, frame, metrics) in enumerate(chosen, 1):
@@ -92,7 +98,12 @@ class RankingService:
             ["raw_score", "raw_profit_score", "ticker"], ascending=[False, False, True]
         ).reset_index(drop=True)
         ranking.insert(0, "rank", range(1, len(ranking) + 1))
-        ranking.to_csv(saved, index=False)
+        temporary = saved.with_name(f".{saved.name}.{uuid4().hex}.tmp")
+        try:
+            ranking.to_csv(temporary, index=False)
+            temporary.replace(saved)
+        finally:
+            temporary.unlink(missing_ok=True)
         return ranking
 
 

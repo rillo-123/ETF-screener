@@ -1,0 +1,7 @@
+[Unit]
+Description=Publish browsable ETF Screener exports
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/ETF-screener
+ExecStart=%h/ETF-screener/.venv/bin/python -B scripts/publish-kronos-exports.py

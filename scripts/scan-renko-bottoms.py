@@ -15,7 +15,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from ETF_screener.config_loader import get_paths  # noqa: E402 - src path is set above
+from ETF_screener.config_loader import get_paths, sqlite_price_database  # noqa: E402
 from ETF_screener.renko_bottoms import build_bricks, find_bottom  # noqa: E402 - src path is set above
 
 OUTPUT_COLUMNS = (
@@ -88,6 +88,9 @@ def main() -> None:
     path = args.path or Path(default)
     if not path.is_absolute():
         path = ROOT / path
+    database = sqlite_price_database(path) if args.source == "parquet" else None
+    if database is not None:
+        path, args.source = database, "sqlite"
     if not path.exists():
         raise SystemExit(f"Price history not found: {path}")
     with args.catalog.open(encoding="utf-8") as handle:

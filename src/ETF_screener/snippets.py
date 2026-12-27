@@ -37,7 +37,7 @@ class Snippet:
     Set auto_fetch=False to use only cached database data.
     """
 
-    def __init__(self, db_path: str = "data/etf_db/etfs.db", auto_fetch: bool = True):
+    def __init__(self, db_path: str | None = None, auto_fetch: bool = True):
         """Initialize with database connection.
 
         Args:

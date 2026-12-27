@@ -19,6 +19,7 @@ from ETF_screener.continuous_runner import (
     configure_logging,
     load_runner_config,
     main,
+    publish_completed_compression,
     publish_match_csv,
 )
 
@@ -72,7 +73,7 @@ def test_default_continuous_runner_config_is_valid():
     assert config.enabled is True
     assert config.run_mode == "continuous"
     assert config.log_file == Path("logs/continuous-runner.log").resolve()
-    assert config.universes == ("nasdaq",)
+    assert config.universes == ("xetra", "sweden", "nasdaq")
     assert config.refresh == {
         "depth": 180,
         "stale_after_days": 0,
@@ -80,7 +81,8 @@ def test_default_continuous_runner_config_is_valid():
         "max_workers": 2,
         "rebuild_shortlist": False,
     }
-    assert [job.name for job in config.jobs] == ["nasdaq_compression_breakout"]
+    assert {job.scan_scope for job in config.jobs} == set(config.universes)
+    assert {job.file.name for job in config.jobs} == {"ha_compression_breakout.dslx"}
 
 
 def test_config_rejects_dslx_path_traversal(tmp_path):
@@ -144,6 +146,69 @@ def test_match_csv_keeps_only_newest_entry_date_and_overwrites(tmp_path):
         reader = csv.DictReader(handle)
         assert tuple(reader.fieldnames or ()) == CSV_COLUMNS
         assert list(reader) == []
+
+
+def test_prospect_csv_ranks_the_latest_match_per_ticker_and_caps_results(tmp_path):
+    file = tmp_path / "latest.csv"
+    turnover = "median_turnover_20d"
+    rows = [
+        {**_row("2026-09-24", "AAA"), "signal_age": 1, turnover: 20},
+        {**_row("2026-09-25", "AAA"), turnover: 20},
+        {**_row("2026-09-24", "BBB"), "signal_age": 1, turnover: 50},
+        {**_row("2026-09-25", "CCC"), turnover: 10},
+    ]
+    publish_match_csv(file, rows, latest_per_ticker=True, prospect_limit=2)
+    with file.open(newline="") as handle:
+        entries = list(csv.DictReader(handle))
+    assert [(row["rank"], row["ticker"], row["entry_date"]) for row in entries] == [
+        ("1", "BBB", "2026-09-24"), ("2", "AAA", "2026-09-25"),
+    ]
+
+
+def test_compression_export_waits_for_completed_session_and_retains_recent_matches(tmp_path, monkeypatch):
+    session = "2026-09-25"
+    db_path = tmp_path / "market.db"
+    data = tmp_path / "data"
+    monkeypatch.setattr("ETF_screener.continuous_runner.get_paths", lambda: {"data": {"etf_db": str(db_path)}})
+    calls = []
+
+    def scan(self, job, scan_time, *, market_date, prospects):
+        calls.append((job.scan_scope, market_date))
+        assert job.file.name == "ha_compression_breakout.dslx"
+        assert prospects
+        import hashlib
+
+        rows = [
+            {**_row("2026-09-24", "AAA"), "signal_age": 1},
+            _row(session, "AAA"),
+            {**_row("2026-09-24", "BBB"), "signal_age": 1},
+        ]
+        return {
+            "required_market_date": market_date,
+            "strategy_sha256": hashlib.sha256(job.file.read_text().encode()).hexdigest(),
+            "fresh_symbols": 2,
+            "matches": rows,
+        }, rows
+
+    monkeypatch.setattr(ContinuousRunner, "_run_job", scan)
+    assert publish_completed_compression(data, "nasdaq") is None
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "database-refresh-sessions.json").write_text(json.dumps({
+        "database": str(db_path), "sessions": {"nasdaq": session, "xetra": "2026-09-24"},
+    }))
+    assert publish_completed_compression(data, "nasdaq") == 2
+    path = data / "exports/scans/dslx/nasdaq/latest.csv"
+    with path.open(newline="") as file:
+        rows = list(csv.DictReader(file))
+    assert [(row["ticker"], row["entry_date"]) for row in rows] == [
+        ("AAA", session), ("BBB", "2026-09-24"),
+    ]
+    assert publish_completed_compression(data, "nasdaq") is None
+    assert publish_completed_compression(data, "xetra") == 2
+    assert publish_completed_compression(data, "sweden") is None
+    assert publish_completed_compression(data, "xetra") is None
+    assert calls == [("nasdaq", session), ("xetra", "2026-09-24")]
 
 
 def test_process_lock_rejects_second_live_owner(tmp_path):
