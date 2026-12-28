@@ -50,8 +50,9 @@ Browse `data/exports` from the project SMB share to find the CSVs and reports.
 combined top 20 in `scans/kronos/combined/latest-total.csv`.
 `scans/dslx/<universe>/latest.csv` lists up to 20 compression breakout prospects
 per market. The ranking uses 20-session median turnover in the local quote currency,
-with one match per ticker. The mobile viewer offers separate Xetra, Sweden, and
-Nasdaq pages. The exports timer scans each universe after its own completed
+with one match per ticker. Open **Latest CSVs** in the dashboard or visit
+`/prospects/` for the mobile view and full CSV downloads. The exports timer scans
+each universe after its own completed
 refresh. The accompanying `latest-summary.json` records the session and coverage.
 The refresh windows open at 18:15 local time in Berlin and Stockholm and 16:45
 in New York. The weekday exchange closures in `config/market-closed-dates.json`
