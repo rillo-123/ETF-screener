@@ -1,0 +1,15 @@
+[Unit]
+Description=ETF Screener dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ren/ETF-screener
+Environment=PYTHONPATH=/home/ren/ETF-screener/src
+ExecStart=/home/ren/ETF-screener/.venv/bin/python -m uvicorn ETF_screener.dashboard.app_fast:app --host 127.0.0.1 --port 5000
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

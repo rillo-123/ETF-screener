@@ -12,6 +12,8 @@ from uuid import uuid4
 
 import pandas as pd
 
+from ETF_screener.dataframe_utils import concat_frames
+
 
 ROOT = Path(__file__).resolve().parents[2]
 HISTORY = ROOT / "data/kronos/history.parquet"
@@ -127,7 +129,7 @@ def sync_history(
         if not additions:
             return 0, len(existing)
         frames = ([existing] if not existing.empty else []) + additions
-        combined = pd.concat(frames, ignore_index=True, sort=False)
+        combined = concat_frames(frames)
         combined = combined.drop_duplicates(
             ["run_source", "run_id", "ticker", "signal_date"], keep="last"
         )

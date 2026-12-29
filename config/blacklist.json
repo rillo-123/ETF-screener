@@ -559,6 +559,13 @@
     "reason": "No data found for symbol: ANSCW",
     "status": "invalid"
   },
+  "ANY": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: ANY",
+    "status": "invalid"
+  },
   "ARENIT SDB.ST": {
     "first_missing": "2026-08-31",
     "missing_days": 14,
@@ -732,6 +739,13 @@
     "missing_days": 14,
     "promoted_on": "2026-12-12",
     "reason": "No data found for symbol: BCFG.DE",
+    "status": "invalid"
+  },
+  "BCGWW": {
+    "first_missing": "2026-12-03",
+    "missing_days": 14,
+    "promoted_on": "2026-12-17",
+    "reason": "No data found for symbol: BCGWW",
     "status": "invalid"
   },
   "BEAMMW B.ST": {
@@ -1014,6 +1028,13 @@
     "reason": "No data found for symbol: BUY.ST",
     "status": "invalid"
   },
+  "BWMN": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: BWMN",
+    "status": "invalid"
+  },
   "C3RY.DE": {
     "first_missing": "2026-09-05",
     "missing_days": 14,
@@ -1238,6 +1259,20 @@
     "reason": "No data found for symbol: COFFEE B.ST",
     "status": "invalid"
   },
+  "COLAR": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: COLAR",
+    "status": "invalid"
+  },
+  "COLAU": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: COLAU",
+    "status": "invalid"
+  },
   "CORE-A.ST": {
     "first_missing": "2026-11-28",
     "missing_days": 14,
@@ -1327,6 +1362,13 @@
     "missing_days": 14,
     "promoted_on": "2026-12-12",
     "reason": "No data found for symbol: CX.ST",
+    "status": "invalid"
+  },
+  "CYCN": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: CYCN",
     "status": "invalid"
   },
   "DBAA.DE": {
@@ -1432,6 +1474,13 @@
     "missing_days": 14,
     "promoted_on": "2026-12-12",
     "reason": "No data found for symbol: DRIL.ST",
+    "status": "invalid"
+  },
+  "DSGR": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: DSGR",
     "status": "invalid"
   },
   "DUNI.ST": {
@@ -1553,6 +1602,20 @@
     "reason": "No data found for symbol: DXSV.DE",
     "status": "invalid"
   },
+  "DYNC": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: DYNC",
+    "status": "invalid"
+  },
+  "DYNCU": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: DYNCU",
+    "status": "invalid"
+  },
   "EAST.ST": {
     "first_missing": "2026-11-28",
     "missing_days": 14,
@@ -1565,6 +1628,13 @@
     "missing_days": 14,
     "promoted_on": "2026-09-14",
     "reason": "No data found for symbol: EASY B.ST",
+    "status": "invalid"
+  },
+  "EBMT": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: EBMT",
     "status": "invalid"
   },
   "ECK.DE": {
@@ -1938,6 +2008,20 @@
     "reason": "No data found for symbol: FCXG",
     "status": "invalid"
   },
+  "FDFF": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: FDFF",
+    "status": "invalid"
+  },
+  "FDIF": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: FDIF",
+    "status": "invalid"
+  },
   "FERRO.ST": {
     "first_missing": "2026-11-28",
     "missing_days": 14,
@@ -2013,6 +2097,20 @@
     "missing_days": 14,
     "promoted_on": "2026-12-12",
     "reason": "No data found for symbol: FLUO.ST",
+    "status": "invalid"
+  },
+  "FMED": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: FMED",
+    "status": "invalid"
+  },
+  "FMET": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: FMET",
     "status": "invalid"
   },
   "FMM-B.ST": {
@@ -2253,6 +2351,13 @@
     "reason": "No data found for symbol: GLGG",
     "status": "invalid"
   },
+  "GNTA": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: GNTA",
+    "status": "invalid"
+  },
   "GOMX.ST": {
     "first_missing": "2026-11-28",
     "missing_days": 14,
@@ -2456,6 +2561,13 @@
     "reason": "No data found for symbol: HFRTO B.ST",
     "status": "invalid"
   },
+  "HFSP": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: HFSP",
+    "status": "invalid"
+  },
   "HIGHCO B.ST": {
     "first_missing": "2026-08-31",
     "missing_days": 14,
@@ -2559,6 +2671,20 @@
     "missing_days": 14,
     "promoted_on": "2026-12-12",
     "reason": "No data found for symbol: HUSQ-B.ST",
+    "status": "invalid"
+  },
+  "HVIIR": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: HVIIR",
+    "status": "invalid"
+  },
+  "HVIIU": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: HVIIU",
     "status": "invalid"
   },
   "IBT-B.ST": {
@@ -2666,6 +2792,13 @@
     "reason": "No data found for symbol: INDU-A.ST",
     "status": "invalid"
   },
+  "INM": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: INM",
+    "status": "invalid"
+  },
   "INTEG B.ST": {
     "first_missing": "2026-08-31",
     "missing_days": 14,
@@ -2692,6 +2825,27 @@
     "missing_days": 14,
     "promoted_on": "2026-09-14",
     "reason": "No data found for symbol: IPCXU",
+    "status": "invalid"
+  },
+  "IPEX": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: IPEX",
+    "status": "invalid"
+  },
+  "IPEXR": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: IPEXR",
+    "status": "invalid"
+  },
+  "IPEXU": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: IPEXU",
     "status": "invalid"
   },
   "ISAB TO 3.ST": {
@@ -2727,6 +2881,13 @@
     "missing_days": 14,
     "promoted_on": "2026-10-14",
     "reason": "No data found for symbol: JAB",
+    "status": "invalid"
+  },
+  "JABRR": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: JABRR",
     "status": "invalid"
   },
   "JABRU": {
@@ -2813,6 +2974,13 @@
     "reason": "Stale data (likely delisted)",
     "status": "invalid"
   },
+  "KAZR": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: KAZR",
+    "status": "invalid"
+  },
   "KBAB": {
     "first_missing": "2026-11-01",
     "missing_days": 14,
@@ -2860,6 +3028,20 @@
     "missing_days": 14,
     "promoted_on": "2026-11-15",
     "reason": "No data found for symbol: KMLI",
+    "status": "invalid"
+  },
+  "KOYN": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: KOYN",
+    "status": "invalid"
+  },
+  "KOYNU": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: KOYNU",
     "status": "invalid"
   },
   "KPDD": {
@@ -3037,11 +3219,25 @@
     "reason": "No data found for symbol: MAXENT B.ST",
     "status": "invalid"
   },
+  "MGPI": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: MGPI",
+    "status": "invalid"
+  },
   "MIVU.DE": {
     "first_missing": "2026-11-28",
     "missing_days": 14,
     "promoted_on": "2026-12-12",
     "reason": "No data found for symbol: MIVU.DE",
+    "status": "invalid"
+  },
+  "MLEC": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: MLEC",
     "status": "invalid"
   },
   "MTX0.DE": {
@@ -3163,6 +3359,27 @@
     "reason": "No data found for symbol: NGXL.DE",
     "status": "invalid"
   },
+  "NHIC": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: NHIC",
+    "status": "invalid"
+  },
+  "NHICU": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: NHICU",
+    "status": "invalid"
+  },
+  "NHICW": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: NHICW",
+    "status": "invalid"
+  },
   "NHPAP": {
     "first_missing": "2026-09-30",
     "missing_days": 14,
@@ -3203,6 +3420,13 @@
     "missing_days": 14,
     "promoted_on": "2026-11-15",
     "reason": "No data found for symbol: NUG",
+    "status": "invalid"
+  },
+  "NWE": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: NWE",
     "status": "invalid"
   },
   "NYF.ST": {
@@ -3478,6 +3702,13 @@
     "reason": "No data found for symbol: ORTI B.ST",
     "status": "invalid"
   },
+  "OSRHW": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: OSRHW",
+    "status": "invalid"
+  },
   "PABY.DE": {
     "first_missing": "2026-11-28",
     "missing_days": 14,
@@ -3525,6 +3756,13 @@
     "missing_days": 14,
     "promoted_on": "2026-09-14",
     "reason": "No data found for symbol: PCOM B.ST",
+    "status": "invalid"
+  },
+  "PCRX": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: PCRX",
     "status": "invalid"
   },
   "PERP B.ST": {
@@ -3583,6 +3821,13 @@
     "reason": "No data found for symbol: PSET",
     "status": "invalid"
   },
+  "PTLE": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: PTLE",
+    "status": "invalid"
+  },
   "PVRTO2 B.ST": {
     "first_missing": "2026-08-31",
     "missing_days": 14,
@@ -3625,6 +3870,20 @@
     "reason": "No data found for symbol: RAY",
     "status": "invalid"
   },
+  "RCAX": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: RCAX",
+    "status": "invalid"
+  },
+  "REAI": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: REAI",
+    "status": "invalid"
+  },
   "RECY B.ST": {
     "first_missing": "2026-08-31",
     "missing_days": 14,
@@ -3632,11 +3891,39 @@
     "reason": "No data found for symbol: RECY B.ST",
     "status": "invalid"
   },
+  "RILYN": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: RILYN",
+    "status": "invalid"
+  },
+  "RKLZ": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: RKLZ",
+    "status": "invalid"
+  },
+  "RKNG": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: RKNG",
+    "status": "invalid"
+  },
   "RM3H.DE": {
     "first_missing": "2026-08-31",
     "missing_days": 14,
     "promoted_on": "2026-09-14",
     "reason": "No data found for symbol: RM3H.DE",
+    "status": "invalid"
+  },
+  "ROKU": {
+    "first_missing": "2026-12-04",
+    "missing_days": 14,
+    "promoted_on": "2026-12-18",
+    "reason": "No data found for symbol: ROKU",
     "status": "invalid"
   },
   "SALT B.ST": {
@@ -3735,6 +4022,13 @@
     "missing_days": 14,
     "promoted_on": "2026-09-14",
     "reason": "No data found for symbol: SPACEN B.ST",
+    "status": "invalid"
+  },
+  "SSTI": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: SSTI",
     "status": "invalid"
   },
   "STG.DE": {
@@ -3898,6 +4192,13 @@
     "reason": "No data found for symbol: UGHG.DE",
     "status": "invalid"
   },
+  "ULTI": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: ULTI",
+    "status": "invalid"
+  },
   "USFI": {
     "first_missing": "2026-11-08",
     "missing_days": 14,
@@ -3910,6 +4211,13 @@
     "missing_days": 14,
     "promoted_on": "2026-11-15",
     "reason": "No data found for symbol: VALG",
+    "status": "invalid"
+  },
+  "VBNK": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: VBNK",
     "status": "invalid"
   },
   "VERT B.ST": {
@@ -3931,6 +4239,13 @@
     "missing_days": 14,
     "promoted_on": "2026-09-14",
     "reason": "No data found for symbol: VSD B.ST",
+    "status": "invalid"
+  },
+  "VSME": {
+    "first_missing": "2026-12-05",
+    "missing_days": 15,
+    "promoted_on": "2026-12-20",
+    "reason": "No data found for symbol: VSME",
     "status": "invalid"
   },
   "VSSAB B.ST": {

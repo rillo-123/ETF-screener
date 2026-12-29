@@ -1,6 +1,7 @@
 # Run the configured Kronos scan using this repository's virtual environment.
 param(
     [string]$PublishRun,
+    [switch]$MigrateArchive,
     [bool]$Enabled,
     [ValidateSet('nasdaq', 'sweden', 'xetra')][string]$Universe,
     [int]$MaxStocks,
@@ -40,6 +41,7 @@ if (-not (Test-Path -LiteralPath $scan)) {
 $previousPythonPath = $env:PYTHONPATH
 $scanArgs = @()
 if ($PublishRun) { $scanArgs += @('--publish-run', $PublishRun) }
+if ($MigrateArchive) { $scanArgs += '--migrate-archive' }
 $valueFlags = [ordered]@{
     Universe = 'universe'
     MaxStocks = 'max-stocks'

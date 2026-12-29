@@ -6,7 +6,6 @@ import argparse
 import hashlib
 import json
 import math
-import warnings
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
@@ -14,6 +13,7 @@ from typing import Any, cast
 import numpy as np
 import pandas as pd
 
+from ETF_screener.dataframe_utils import concat_frames
 from ETF_screener.dashboard.app_fast import get_db, _resolve_shortlist_universe
 from ETF_screener.dslx import DSLXInterpreter
 from ETF_screener.ema_emergence import (
@@ -129,11 +129,7 @@ def _empty_baseline_counters() -> dict[str, int]:
 
 
 def _concat(parts: list[pd.DataFrame]) -> pd.DataFrame:
-    if not parts:
-        return pd.DataFrame()
-    with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", category=FutureWarning)
-        return pd.concat(parts, ignore_index=True)
+    return concat_frames(parts)
 
 
 def _json_safe(value: Any) -> Any:

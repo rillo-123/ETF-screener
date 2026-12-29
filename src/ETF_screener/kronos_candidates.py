@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable
+from functools import lru_cache
 import json
 from pathlib import Path
 import re
@@ -18,6 +19,13 @@ CATALOGUES = {
 }
 EXCLUDED_SECURITY = re.compile(r"\b(rights?|warrants?|units?|preferred)\b", re.I)
 TICKER_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{0,14}$")
+
+
+@lru_cache(maxsize=6)
+def _catalogue_for(market: str, config_dir: str) -> dict:
+    return json.loads(
+        (Path(config_dir) / CATALOGUES[market]).read_text(encoding="utf-8")
+    )
 
 
 def _eligible_catalogue_entry(market: str, item: dict) -> bool:
@@ -141,6 +149,58 @@ def candidate_metrics(
     if recent_gain_pct is not None:
         metrics["recent_gain_pct"] = round(recent_gain_pct, 4)
     return metrics, False
+
+
+def eligible_refreshed_ticker(
+    market: str,
+    ticker: str,
+    session: str,
+    prices: Path,
+    config_dir: Path,
+    options: dict,
+) -> dict | None:
+    """Apply the live candidate gate to one ticker at the exact session date."""
+    if market not in CATALOGUES or not TICKER_RE.fullmatch(ticker):
+        return None
+    catalogue = _catalogue_for(market, str(config_dir.resolve()))
+    item = catalogue.get(ticker)
+    if not isinstance(item, dict) or not _eligible_catalogue_entry(market, item):
+        return None
+    path = prices / f"{ticker.lower()}_data.parquet"
+    if not path.is_file():
+        return None
+    frame = pd.read_parquet(
+        path, columns=["Date", "Open", "High", "Low", "Close", "Volume"]
+    )
+    frame = frame.dropna(subset=["Date", "Open", "High", "Low", "Close"])
+    frame = frame.sort_values("Date").drop_duplicates("Date", keep="last")
+    metrics, _ = candidate_metrics(
+        frame,
+        lookback=int(options["lookback"]),
+        min_turnover=float(options["min_turnover"]),
+        min_price=float(options["min_price"]),
+        max_price=(
+            float(options["max_price"])
+            if options.get("max_price") is not None else None
+        ),
+        recent_gain_days=(
+            int(options["recent_gain_days"])
+            if options.get("recent_gain_days") is not None else None
+        ),
+        min_recent_gain_pct=(
+            float(options["min_recent_gain_pct"])
+            if options.get("min_recent_gain_pct") is not None else None
+        ),
+        min_volume_ratio=float(options["min_volume_ratio"]),
+        max_drawdown_pct=float(options["max_drawdown_pct"]),
+        min_20d_return_pct=float(options["min_20d_return_pct"]),
+        max_20d_return_pct=(
+            float(options["max_20d_return_pct"])
+            if options.get("max_20d_return_pct") is not None else None
+        ),
+        min_range_pct=float(options["min_range_pct"]),
+    )
+    return metrics if metrics is not None and metrics["latest_date"] == session else None
 
 
 def scan_candidates(

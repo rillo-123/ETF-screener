@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import io
 from datetime import datetime, timezone
 import json
 import os
@@ -15,10 +16,15 @@ from typing import Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from ETF_screener.config_loader import get_paths
+from ETF_screener.kronos_run_archive import (
+    archive_path,
+    archived_runs,
+    run_artifacts,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNNER = ROOT / "scripts" / "kronos_target_research.py"
@@ -401,25 +407,32 @@ def cancel_kronos_run() -> dict:
 
 @router.get("/runs")
 def list_kronos_runs() -> dict:
-    if not RUNS.is_dir():
-        return {"runs": []}
-    runs = []
+    runs_by_id = {
+        row["run_id"]: {
+            "run_id": row["run_id"],
+            "scored": row["summary"].get("scored", 0),
+            "created_at": row["created_at"],
+            "parameters": row["summary"].get("parameters", {}),
+        }
+        for row in archived_runs(archive_path(RUNS))
+        if RUN_RE.fullmatch(row["run_id"])
+    }
     for summary_path in sorted(
         RUNS.glob("*/summary.json"), key=lambda path: path.stat().st_mtime, reverse=True
-    )[:20]:
+    ):
         if RUN_RE.fullmatch(summary_path.parent.name):
             summary = json.loads(summary_path.read_text(encoding="utf-8"))
-            runs.append(
-                {
-                    "run_id": summary_path.parent.name,
-                    "scored": summary.get("scored", 0),
-                    "created_at": datetime.fromtimestamp(
-                        summary_path.stat().st_mtime, timezone.utc
-                    ).isoformat(),
-                    "parameters": summary.get("parameters", {}),
-                }
-            )
-    return {"runs": runs}
+            runs_by_id[summary_path.parent.name] = {
+                "run_id": summary_path.parent.name,
+                "scored": summary.get("scored", 0),
+                "created_at": datetime.fromtimestamp(
+                    summary_path.stat().st_mtime, timezone.utc
+                ).isoformat(),
+                "parameters": summary.get("parameters", {}),
+            }
+    return {"runs": sorted(
+        runs_by_id.values(), key=lambda row: row["created_at"], reverse=True
+    )[:20]}
 
 
 @router.get("/runs/{run_id}")
@@ -427,25 +440,35 @@ def get_kronos_run(run_id: str) -> dict:
     directory = _run_dir(run_id)
     summary_path = directory / "summary.json"
     csv_path = directory / "observations.csv"
-    if not summary_path.is_file() or not csv_path.is_file():
+    if summary_path.is_file() and csv_path.is_file():
+        summary_bytes = summary_path.read_bytes()
+        csv_bytes = csv_path.read_bytes()
+    else:
+        files = run_artifacts(archive_path(RUNS), run_id)
+        summary_bytes = files.get("summary.json")
+        csv_bytes = files.get("observations.csv")
+    if summary_bytes is None or csv_bytes is None:
         raise HTTPException(
             status_code=404, detail="Run is not finished or does not exist"
         )
-    with csv_path.open(newline="", encoding="utf-8") as handle:
-        rows = list(csv.DictReader(handle))
+    rows = list(csv.DictReader(io.StringIO(csv_bytes.decode("utf-8-sig"))))
     return {
         "run_id": run_id,
-        "summary": json.loads(summary_path.read_text(encoding="utf-8")),
+        "summary": json.loads(summary_bytes.decode("utf-8")),
         "rows": rows,
         "download_url": f"/api/kronos/runs/{run_id}/download",
     }
 
 
 @router.get("/runs/{run_id}/download")
-def download_kronos_run(run_id: str) -> FileResponse:
+def download_kronos_run(run_id: str) -> Response:
     csv_path = _run_dir(run_id) / "observations.csv"
-    if not csv_path.is_file():
+    if csv_path.is_file():
+        return FileResponse(csv_path, media_type="text/csv", filename=f"kronos-{run_id}.csv")
+    content = run_artifacts(archive_path(RUNS), run_id).get("observations.csv")
+    if content is None:
         raise HTTPException(status_code=404, detail="Run not found")
-    return FileResponse(
-        csv_path, media_type="text/csv", filename=f"kronos-{run_id}.csv"
+    return Response(
+        content=content, media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="kronos-{run_id}.csv"'},
     )

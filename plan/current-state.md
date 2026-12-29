@@ -1,5 +1,19 @@
 # Current state
 
+- 2026-12-20 server migration preparation: the intended deployment runs the
+  dashboard backend, market refresh, and serial Kronos scans on `elite-g6`.
+  Private browser access through Tailscale Serve and a read-only Samba share
+  over Tailscale remain planned. The refresh worker now marks
+  completed market events, and the server queues Kronos only for completed
+  refreshes with new prices. After a server reboot, key-based SSH works,
+  Elite has an independent network route, and all three services are enabled
+  and active with linger. A bounded Xetra ticker scan published successfully;
+  24 focused tests passed on Elite. The next fresh market session remains
+  unverified because Yahoo currently returns HTTP 429. Private browser access
+  through Tailscale Serve was deferred by the user. The Windows evening
+  refresh, full Nasdaq refresh, and recovery probe tasks were disabled at the
+  user's request; two older ETF tasks were already disabled.
+
 - -Summary
 
 - Issue-023 is implemented: `etfs-continuous` validates a versioned config,

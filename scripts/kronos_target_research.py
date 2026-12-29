@@ -33,6 +33,7 @@ from ETF_screener.kronos_candidates import (  # noqa: E402
 )
 from ETF_screener.kronos_forecast_cache import ForecastCache  # noqa: E402
 from ETF_screener.kronos_history import RUN_ROOTS, sync_history  # noqa: E402
+from ETF_screener.kronos_run_archive import archive_and_remove  # noqa: E402
 from ETF_screener.kronos_valuation import enrich_score  # noqa: E402
 from ETF_screener.kronos_outcomes import (  # noqa: E402
     realized_outcome,
@@ -396,6 +397,17 @@ def main() -> None:
         "--forecast-cache", type=Path, default=MODELS.parent / "forecast-cache.sqlite3"
     )
     args = parser.parse_args()
+    if args.mode == "score" and sys.platform == "linux":
+        import fcntl
+
+        score_lock_path = ROOT / "logs/kronos-score.lock"
+        score_lock_path.parent.mkdir(parents=True, exist_ok=True)
+        score_lock = score_lock_path.open("a+b")
+        try:
+            fcntl.flock(score_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("Waiting for the current Kronos score to finish.", flush=True)
+            fcntl.flock(score_lock, fcntl.LOCK_EX)
     if args.profit_pct <= 0 or args.days < 1 or args.paths < 1 or args.step < 1:
         parser.error("profit-pct, days, paths, and step must be positive")
     if not 1 <= args.max_stocks <= 500 or args.min_turnover < 0 or args.min_price <= 0:
@@ -791,6 +803,8 @@ def main() -> None:
             f"Kronos Parquet history: imported {imported} runs; {total_rows} rows.",
             flush=True,
         )
+        if args.output.resolve().parent == RUN_ROOTS[1]:
+            archive_and_remove(args.output, RUN_ROOTS[1])
     print(json.dumps(summary, indent=2))
 
 

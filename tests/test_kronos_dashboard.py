@@ -192,6 +192,34 @@ def test_kronos_saved_run_is_read_and_downloaded(monkeypatch, tmp_path):
     assert client.get("/api/kronos/runs/not-an-id").status_code == 400
 
 
+def test_kronos_archived_run_is_read_and_downloaded(monkeypatch, tmp_path):
+    from ETF_screener.kronos_run_archive import archive_and_remove
+
+    monkeypatch.setattr(kronos_routes, "RUNS", tmp_path / "dashboard-runs")
+    run_id = "b" * 32
+    directory = kronos_routes.RUNS / run_id
+    directory.mkdir(parents=True)
+    (directory / "summary.json").write_text(
+        json.dumps({"scored": 1, "parameters": {"universe": "nasdaq"}}),
+        encoding="utf-8",
+    )
+    (directory / "observations.csv").write_text(
+        "rank,ticker,raw_score\n1,MSFT,0.3\n", encoding="utf-8"
+    )
+    archive_and_remove(directory, kronos_routes.RUNS)
+
+    listed = client.get("/api/kronos/runs").json()["runs"]
+    assert listed[0]["run_id"] == run_id
+    assert listed[0]["scored"] == 1
+    result = client.get(f"/api/kronos/runs/{run_id}")
+    assert result.json()["rows"][0]["ticker"] == "MSFT"
+    download = client.get(f"/api/kronos/runs/{run_id}/download")
+    assert download.status_code == 200
+    assert download.content.splitlines() == [
+        b"rank,ticker,raw_score", b"1,MSFT,0.3"
+    ]
+
+
 def test_calibration_lookup_requires_matching_settings_and_holdout(
     monkeypatch, tmp_path
 ):

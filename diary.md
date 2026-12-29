@@ -10,6 +10,67 @@ Reference task IDs when applicable, and update the task state or completion
 checks in `tasks.md` when the work changes them. Record failed checks and blockers
 as clearly as successful ones. Keep each entry concise enough to scan on return.
 
+## 2026-12-20 — Deployed Elite workers
+
+- Disabled the Windows evening refresh, full Nasdaq refresh, and Nasdaq
+  recovery probe scheduled tasks after the user chose server-only script
+  execution. Two older ETF tasks were already disabled; no local project
+  process or Startup shortcut was running.
+- Key-based SSH now works. Elite has an independent default route, DNS, and
+  outbound HTTPS. The dashboard, market-loop, and Kronos user services were
+  enabled and active after reboot, with linger enabled.
+- Backed up the old worker files under `/tmp/etf-deploy-20261220/backup` on
+  Elite, then installed the per-ticker refresh and Kronos workers. The old
+  market-wide Sweden scan had repeatedly failed its candidate gate; the new
+  queue skips ineligible tickers rather than retrying the whole market.
+- Ran a bounded live scan for `GXI.DE` from the saved 2026-12-18 Xetra session.
+  It published `latest-xetra.csv`; the new queue drained. The dashboard returned
+  HTTP 200 on localhost. All 24 focused refresh, queue, and loop tests passed
+  in Elite's live checkout.
+- Yahoo returned HTTP 429 on a direct chart request. The loop now waits 15
+  minutes after failed refreshes. The next newly eligible market session still
+  needs observation; old and new working trees remain uncommitted.
+- Automatic approval review rejected enabling Tailscale Serve because it would
+  expose the dashboard to the tailnet without a separate dashboard login.
+  The user deferred private web access; the workers run without it.
+
+## 2026-12-20 — Resumed Elite automation
+
+- Confirmed Elite answers SSH over Tailscale after reboot and its host key
+  matches the saved key for its former direct address. Login for `ren` still
+  fails; the user is setting up SSH key access. Server routes, services, and
+  data remain unverified.
+- Made the server refresh loop request Xetra, Sweden, and Nasdaq explicitly;
+  the shared Windows refresh config lists only Nasdaq. Buffered ticker scan
+  events until each market refresh completes and emit them before recording
+  the completed-session checkpoint.
+- Added regression cases for completed versus partial handoff and server market
+  selection. `git diff --check` passes. Tests could not run because the PC's
+  `.venv` points to a missing Python executable and WSL is unavailable.
+- Next: after SSH key access works, inspect server routes, Python environment,
+  data paths, and service state before enabling the three user services.
+
+## 2026-12-20 — Clarified server migration
+
+- Only the browser UI remains on the Windows PC. The dashboard backend, market
+  refresh, and serial Kronos scans run on `elite-g6`. Recorded the cutover
+  sequence in `deploy/MIGRATION_PLAN.md` and adjusted the deployment notes.
+- The browser will use the server dashboard through a private Tailscale Serve
+  HTTPS address, with an SSH tunnel as fallback. The PC does not need to run
+  refresh or scan scripts or hold a synchronized data copy. The server must
+  stay online independently so data is ready before the laptop starts.
+- File access should appear as a Samba folder in Windows File Explorer over
+  Tailscale. The project share starts read-only, with any upload folder kept
+  separate from live data.
+- Server service state was not checked because its independent network
+  connection is parked. The deployment code and related changes are still
+  uncommitted in this PC checkout.
+- Prepared a server storage example and a read-only Samba share example.
+  Corrected refresh-to-Kronos handoff to queue only completed sessions with
+  new prices and fixed a SQLite connection leak in enqueue. Three queue tests
+  and syntax checks passed; the broader pytest suite is blocked by the PC
+  virtual environment's missing Python executable.
+
 ## 2026-11-22 — Added deadline profit research (Task-006)
 
 - Defined profit as buying at the next open and selling at the close of session

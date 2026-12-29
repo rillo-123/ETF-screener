@@ -6,13 +6,13 @@ import argparse
 import hashlib
 import json
 import math
-import warnings
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
+from ETF_screener.dataframe_utils import concat_frames
 from ETF_screener.dashboard.app_fast import get_db, _resolve_shortlist_universe
 from ETF_screener.dslx import DSLXInterpreter
 from ETF_screener.pattern_discovery import (
@@ -174,15 +174,7 @@ def traversal_summary(frame: pd.DataFrame, counters: dict[str, int]) -> dict[str
 
 
 def _concat_frames(parts: list[pd.DataFrame]) -> pd.DataFrame:
-    if not parts:
-        return pd.DataFrame()
-    with warnings.catch_warnings():
-        warnings.filterwarnings(
-            "ignore",
-            message="The behavior of DataFrame concatenation with empty or all-NA",
-            category=FutureWarning,
-        )
-        return pd.concat(parts, ignore_index=True)
+    return concat_frames(parts)
 
 
 def run(output: Path) -> dict[str, Any]:

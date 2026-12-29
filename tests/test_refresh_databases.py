@@ -2,7 +2,7 @@ import importlib.util
 import json
 import sys
 import time
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -17,6 +17,63 @@ def _load_worker():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_manual_intraday_session_only_during_nasdaq_trading():
+    worker = _load_worker()
+    completed = date(2026, 12, 15)
+    assert worker.manual_intraday_session(
+        datetime(2026, 12, 16, 19, 0, tzinfo=timezone.utc), completed
+    ) == date(2026, 12, 16)
+    assert worker.manual_intraday_session(
+        datetime(2026, 12, 16, 13, 0, tzinfo=timezone.utc), completed
+    ) is None
+    assert worker.manual_intraday_session(
+        datetime(2026, 12, 16, 22, 0, tzinfo=timezone.utc), completed
+    ) is None
+
+
+def test_manual_refresh_uses_json_intraday_age(tmp_path, monkeypatch):
+    worker = _load_worker()
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/logon-refresh.json").write_text(
+        json.dumps({
+            "sources": ["nasdaq"], "probe_symbols": ["AAPL", "MSFT"],
+            "no_data_streak_limit": 12, "max_tickers_per_run": 100,
+            "log_every_successes": 25, "keep_progress_entries": 100,
+            "max_intraday_age_hours": 4,
+        }), encoding="utf-8",
+    )
+    monkeypatch.setattr(worker, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        worker, "get_paths", lambda: {"data": {"etf_db": str(tmp_path / "etfs.db")}}
+    )
+    monkeypatch.setattr(
+        worker, "latest_ready_session", lambda source, now: date(2026, 12, 15)
+    )
+    monkeypatch.setattr(
+        worker, "manual_intraday_session", lambda now, completed: date(2026, 12, 16)
+    )
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--manual"])
+    captured = {}
+
+    class FakeRefresher:
+        def __init__(self, **kwargs):
+            self.db = self
+
+        def refresh_market_data(self, **kwargs):
+            captured.update(kwargs)
+            return {"refreshed": 0, "failed": 0, "remaining_tickers": 0}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(worker, "MarketDataRefresher", FakeRefresher)
+    before = datetime.now(timezone.utc)
+    assert worker.main() == 0
+    after = datetime.now(timezone.utc)
+    assert captured["expected_market_day"] == date(2026, 12, 16)
+    assert before - timedelta(hours=4) <= captured["recheck_before"] <= after - timedelta(hours=4)
 
 
 def test_storage_readiness_waits_for_usb_drive(monkeypatch, capsys):
@@ -207,9 +264,103 @@ def test_complete_mode_finishes_full_session_without_batch_limit(tmp_path, monke
     monkeypatch.setattr(worker, "MarketDataRefresher", FakeRefresher)
     assert worker.main() == 0
     assert limits == [None]
-    assert 'REFRESH_PROGRESS {"phase": "refreshing", "completed": 25' in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert 'REFRESH_PROGRESS {"phase": "refreshing", "completed": 25' in output
+    event = next(json.loads(line) for line in output.splitlines() if line.startswith('{"source":'))
+    assert event["source"] == "nasdaq"
+    assert event["completed"] is True
     state = json.loads((tmp_path / "logs/database-refresh-sessions.json").read_text(encoding="utf-8"))
     assert state["sessions"]["nasdaq"] == "2026-11-30"
+
+
+@pytest.mark.parametrize("remaining_tickers,expected_events", [(0, 1), (1, 0)])
+def test_ticker_events_wait_for_completed_market(
+    tmp_path, monkeypatch, capsys, remaining_tickers, expected_events
+):
+    worker = _load_worker()
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/logon-refresh.json").write_text(
+        json.dumps({
+            "sources": ["nasdaq"], "probe_symbols": ["AAPL", "MSFT"],
+            "no_data_streak_limit": 12, "max_tickers_per_run": 100,
+            "log_every_successes": 25, "keep_progress_entries": 100,
+        }), encoding="utf-8",
+    )
+    monkeypatch.setattr(worker, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        worker, "get_paths", lambda: {"data": {"etf_db": str(tmp_path / "etfs.db")}}
+    )
+    monkeypatch.setattr(
+        worker, "latest_ready_session", lambda source, now: date(2026, 12, 18)
+    )
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--complete"])
+    monkeypatch.setenv("ETF_SCREENER_EMIT_TICKER_EVENTS", "1")
+
+    class FakeRefresher:
+        def __init__(self, **kwargs):
+            self.db = self
+
+        def refresh_market_data(self, **kwargs):
+            kwargs["on_ticker_refreshed"]("AAPL")
+            return {
+                "refreshed": 1, "failed": 0,
+                "remaining_tickers": remaining_tickers,
+            }
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(worker, "MarketDataRefresher", FakeRefresher)
+    assert worker.main() == (0 if expected_events else 3)
+    events = [
+        line for line in capsys.readouterr().out.splitlines()
+        if line.startswith("REFRESH_TICKER ")
+    ]
+    assert len(events) == expected_events
+    if events:
+        assert json.loads(events[0].removeprefix("REFRESH_TICKER ")) == {
+            "source": "nasdaq", "ticker": "AAPL", "session": "2026-12-18",
+        }
+
+
+def test_sources_override_runs_all_server_markets(tmp_path, monkeypatch):
+    worker = _load_worker()
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/logon-refresh.json").write_text(
+        json.dumps({
+            "sources": ["nasdaq"], "probe_symbols": ["AAPL", "MSFT"],
+            "no_data_streak_limit": 12, "max_tickers_per_run": 100,
+            "log_every_successes": 25, "keep_progress_entries": 100,
+        }), encoding="utf-8",
+    )
+    monkeypatch.setattr(worker, "ROOT", tmp_path)
+    monkeypatch.setattr(
+        worker, "get_paths", lambda: {"data": {"etf_db": str(tmp_path / "etfs.db")}}
+    )
+    monkeypatch.setattr(
+        worker, "latest_ready_session", lambda source, now: date(2026, 12, 18)
+    )
+    monkeypatch.setattr(sys, "argv", [
+        str(SCRIPT), "--sources", "xetra", "sweden", "nasdaq",
+    ])
+    sources = []
+
+    class FakeRefresher:
+        def __init__(self, **kwargs):
+            sources.append(kwargs["etfs_file"])
+            self.db = self
+
+        def refresh_market_data(self, **kwargs):
+            return {"refreshed": 0, "failed": 0, "remaining_tickers": 0}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(worker, "MarketDataRefresher", FakeRefresher)
+    assert worker.main() == 0
+    assert sources == [
+        "config/xetra.json", "config/sweden.json", "config/nasdaq.json",
+    ]
 
 
 def test_manual_refresh_uses_latest_completed_session(tmp_path, monkeypatch):

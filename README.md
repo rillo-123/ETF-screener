@@ -8,6 +8,11 @@ are relative to the repository root.
 For ongoing work, use `tasks.md` for objectives and completion checks and
 `diary.md` for dated updates and resume points. Earlier notes are in `progress.md`.
 
+Current unattended deployment runs the dashboard backend, market refresh, and
+serial Kronos worker on `elite-g6`; see [the server deployment guide](deploy/README.md).
+The Windows ETF refresh and probe scheduled tasks were disabled on 2026-12-20.
+Windows launcher instructions below are retained for manual or alternative setups.
+
 ## Features
 
 - 📊 **Finnhub Integration** - Fetch real-time and historical XETRA exchange data
@@ -428,9 +433,11 @@ For a full manual Nasdaq refresh from the repository root, run
 configured Kronos scan after a completed refresh. The interactive launcher
 shows a progress bar and a text update every 25 processed tickers, then shows
 progress for the follow-up scan.
-The refresh queues only tickers missing the latest completed Nasdaq session.
-Before 16:45 New York time, today's session is still considered incomplete;
-its in-progress candle is excluded from manual and scheduled refreshes.
+During Nasdaq trading hours, a manual refresh includes today's provisional
+daily candle. Set `max_intraday_age_hours` in `config/logon-refresh.json`
+(default `4`) to skip tickers whose current-session candle was written more
+recently than that many hours ago. Scheduled refreshes still wait until 16:45
+New York time and recheck provisional candles after the session is complete.
 
 The database refresh launcher runs a Kronos score scan after a Nasdaq refresh
 finishes. Tickers for which Yahoo returns no data are recorded as failures in the
@@ -447,8 +454,8 @@ without changing the file. For example:
 
 This writes `latest-max-csv-tickers-20-profit-pct-10-days-45.csv` (and matching
 qualified CSV and summary JSON) under `data/kronos/automated-runs/`. A run with
-no overrides keeps the `latest.csv` name. Use `-PublishRun <dated-run-directory>`
-to retry publication from saved results without forecasting again.
+no overrides keeps the `latest.csv` name. Use `-PublishRun <run-id>` to retry
+publication from the SQLite archive without forecasting again.
 After the evening refresh and Kronos scan, the configured Nasdaq DSLX screen
 runs on the saved prices without starting a second database refresh.
 The 23:00 evening task now finishes the eligible Nasdaq session in one run;
@@ -474,8 +481,11 @@ Its `max_20d_return_pct` is set to 25, excluding stocks already up more than
 25% over the last 20 sessions before model scoring. Change that value or pass
 `--max-20d-return-pct` for a one-off scan.
 
-The scan writes a dated `observations.csv` and `summary.json` under
-`data/kronos/automated-runs/`, plus `qualified.csv`. It atomically updates
+The scan stores each completed run in `data/kronos/automated-runs.sqlite3`.
+Its `runs` and `observations` tables can be queried in DBeaver; the `artifacts`
+table keeps exact copies of the original CSV and JSON files. To migrate older
+dated run folders, run `.\run-kronos-scan.ps1 -MigrateArchive`. It removes a
+folder only after verifying every file in the database. The scan atomically updates
 `latest.csv`, `latest-qualified.csv`, and `latest-summary.json` only after a
 successful run. `qualified.csv` applies the minimum validated probability of
 profit when one exists; otherwise it includes all raw-score rows, as the GUI
@@ -486,15 +496,19 @@ with each successful default scan; named scans publish `investing-<label>.csv`.
 Score runs also place a `valuation_assessment` column after `signal_date`.
 Only the ten highest `raw_score` rows are assessed using current Yahoo
 fundamentals; other rows are blank. The dated run saves the fetched metrics
-and any provider errors in `valuation-snapshot.json`. These conservative
+and any provider errors in the archived `valuation-snapshot.json`. These conservative
 labels are screening cues, not intrinsic-value estimates.
+Dashboard score runs are stored in `data/kronos/dashboard-runs.sqlite3` and
+remain available through the dashboard's run list and CSV download. Calibration
+studies retain their folders because matching studies are referenced by path.
 Completed unattended and dashboard score runs also accumulate in
 `data/kronos/history.parquet`. Each observation keeps its run ID, source,
 completion time, signal date, raw scores, and the settings used for that run.
-Importing the same saved run again does not duplicate its rows. Existing saved
-runs can be imported again with `python -m ETF_screener.kronos_history` (with
-`PYTHONPATH=src`). This is a forecast record; future realized outcomes are not
-filled in automatically.
+Importing the same saved run again does not duplicate its rows. This Parquet
+file retains the full scored observations; the SQLite archive stores the
+published subset and exact run exports. New score runs update both archives.
+This is a forecast record; future realized outcomes are not filled in
+automatically.
 The script reads the configured parquet store, including an external store in
 `config/paths.local.json`, so it sees the histories just updated by the refresh.
 When a matching historical validation exists, the scan attaches its validated

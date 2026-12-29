@@ -1,6 +1,31 @@
 
 # Progress
 
+## 2026-12-20
+
+- Retired the remaining three Windows ETF refresh/probe tasks after the user
+  chose Elite for unattended scripts. All five project tasks are disabled on
+  Windows; no local project process or Startup shortcut was running.
+- Deployed the per-ticker market refresh and serial Kronos workers to Elite
+  after backing up the previous files. All three user services survived reboot
+  and remained active; 24 focused tests passed on the server. A bounded Xetra
+  ticker scan published successfully and left the queue empty.
+- Yahoo returned HTTP 429 on a direct chart request, so the next market refresh
+  is unverified. The loop now backs off 15 minutes after failure. Tailscale
+  Serve was blocked by automatic approval review because the dashboard has no
+  separate login, and the user deferred that access change.
+- Reached the rebooted Elite over Tailscale and matched its saved SSH host key;
+  later configured key-based login. Fixed the server loop's three-market selection and
+  completed-refresh ticker handoff, with focused tests added but not runnable
+  on this PC's broken Python environment.
+- Prepared the server migration plan for a browser on the PC and the dashboard,
+  market refresh, data, and Kronos scans on `elite-g6`. Added Tailscale Serve,
+  read-only Samba, and local server storage examples.
+- Changed the refresh event contract so the server queues Kronos only after a
+  completed market refresh with new prices. Closed SQLite connections after
+  enqueue. Three queue tests and syntax checks pass. The PC virtual environment
+  points to a missing Python interpreter, so the broader pytest suite did not run.
+
 ## 2026-09-25
 
 - Completed Issue-023: the configured continuous runner now refreshes all

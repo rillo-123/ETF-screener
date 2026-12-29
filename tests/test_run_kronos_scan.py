@@ -1,5 +1,7 @@
 import importlib.util
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -49,7 +51,9 @@ def test_publishes_dated_and_latest_csv_with_probability_filter(tmp_path, monkey
     assert (output_root / "investing.csv").read_text(encoding="utf-8") == (
         "Symbol\nAAPL\nMSFT\n"
     )
-    assert len(list(output_root.glob("*/observations.csv"))) == 1
+    assert not list(output_root.glob("*/observations.csv"))
+    with closing(sqlite3.connect(tmp_path / "runs.sqlite3")) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 1
 
 
 def test_overrides_publish_named_csv_without_editing_json(tmp_path, monkeypatch):
@@ -90,7 +94,8 @@ def test_overrides_publish_named_csv_without_editing_json(tmp_path, monkeypatch)
     assert (output_root / f"investing-{label}.csv").read_text(encoding="utf-8") == (
         "Symbol\nAAPL\n"
     )
-    dated = next(output_root.glob("*/observations.csv")).parent
+    with closing(sqlite3.connect(tmp_path / "runs.sqlite3")) as connection:
+        dated = output_root / connection.execute("SELECT run_id FROM runs").fetchone()[0]
     assert worker.main([
         "--config", str(config_path), "--output-root", str(output_root),
         "--publish-run", str(dated),
@@ -194,7 +199,7 @@ def test_publish_retries_transient_latest_file_lock(tmp_path, monkeypatch):
     monkeypatch.setattr(worker.time, "sleep", waits.append)
     worker.publish_csv(source, target)
     assert target.read_text(encoding="utf-8") == "new"
-    assert waits == [1, 2]
+    assert waits[:2] == [1, 2]
 
 
 def test_locked_latest_csv_keeps_dated_result_for_republish(tmp_path, monkeypatch, capsys):

@@ -11,12 +11,18 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 from uuid import uuid4
 
 import pandas as pd
 from ETF_screener.config_loader import get_paths
+from ETF_screener.kronos_run_archive import (
+    archive_and_remove,
+    archive_path,
+    restore_run,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,6 +42,7 @@ def parser_for_scan() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--publish-run", type=Path, help="Publish an already completed dated run without forecasting again")
+    parser.add_argument("--migrate-archive", action="store_true", help="Archive and remove completed automated run folders")
     parser.add_argument("--label", help="Safe suffix for the published latest files")
     parser.add_argument("--output-root", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--prices", type=Path)
@@ -253,6 +260,14 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("label must contain only lowercase letters, digits, and hyphens")
         output_root = args.output_root.resolve()
         output_root.mkdir(parents=True, exist_ok=True)
+        if args.migrate_archive:
+            completed = 0
+            for directory in sorted(output_root.iterdir()):
+                if directory.is_dir() and (directory / "summary.json").is_file():
+                    archive_and_remove(directory, output_root)
+                    completed += 1
+            print(f"Archived {completed} completed Kronos runs to {archive_path(output_root)}")
+            return 0
         if args.enabled is False:
             print("Kronos scan disabled for this run.")
             return 0
@@ -265,13 +280,28 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         parser.error(str(exc))
     if args.publish_run:
-        return publish_run(output, output_root, threshold, max_csv_tickers, rank_by_raw_score, args.label)
+        if output.is_dir():
+            code = publish_run(output, output_root, threshold, max_csv_tickers, rank_by_raw_score, args.label)
+            if code == 0 and output.parent == output_root:
+                archive_and_remove(output, output_root)
+            return code
+        with tempfile.TemporaryDirectory() as temporary:
+            restored = Path(temporary) / output.name
+            try:
+                restore_run(archive_path(output_root), output.name, restored)
+            except FileNotFoundError as exc:
+                print(str(exc), file=sys.stderr)
+                return 1
+            return publish_run(restored, output_root, threshold, max_csv_tickers, rank_by_raw_score, args.label)
     print(f"Starting Kronos scan: {run_id}", flush=True)
     result = subprocess.run(command, cwd=ROOT, check=False)
     if result.returncode:
         print(f"Kronos scan failed with exit code {result.returncode}; no CSV published.", file=sys.stderr)
         return result.returncode
-    return publish_run(output, output_root, threshold, max_csv_tickers, rank_by_raw_score, args.label)
+    code = publish_run(output, output_root, threshold, max_csv_tickers, rank_by_raw_score, args.label)
+    if code == 0:
+        archive_and_remove(output, output_root)
+    return code
 
 
 def run() -> int:

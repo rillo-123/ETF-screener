@@ -1,0 +1,14 @@
+[Unit]
+Description=Continuously refresh ETF market data
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ren/ETF-screener
+ExecStart=/home/ren/ETF-screener/.venv/bin/python -u /home/ren/ETF-screener/scripts/server-refresh-loop.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
