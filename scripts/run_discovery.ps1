@@ -21,7 +21,7 @@ if (-not (Test-Path "data")) { New-Item -ItemType Directory -Path "data" }
 
 # Execute the churner
 $env:PYTHONPATH = "src"
-$python = "c:/Users/carlr/OneDrive/Documents/GitHub/ETF-screener/.venv/Scripts/python.exe"
+$python = Join-Path (Split-Path -Parent $PSScriptRoot) ".venv/Scripts/python.exe"
 $cmd_args = @("src/ETF_screener/scripts/churn_strategies.py", "--strat_path", "$StrategyPath")
 
 if ($TickerFilter) { $cmd_args += "--filter"; $cmd_args += "$TickerFilter" }

@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from ETF_screener.config_loader import get_paths
-from ETF_screener.database import ETFDatabase
+from ETF_screener.database import MarketDatabase
 from ETF_screener.indicators import add_indicators
 from ETF_screener.market_data_provider import create_market_data_provider
 from ETF_screener.market_data_service import MarketDataRefresher
@@ -25,7 +25,7 @@ def prepare(args: argparse.Namespace) -> None:
     checkpoint = directory / "nasdaq-history-status.json"
     status = json.loads(checkpoint.read_text()) if checkpoint.exists() else {}
     provider = create_market_data_provider()
-    db = None if args.stage_dir else ETFDatabase()
+    db = None if args.stage_dir else MarketDatabase()
     consecutive_failures = 0
     for index, ticker in enumerate(focus["tickers"], 1):
         previous = status.get(ticker, {})

@@ -72,7 +72,7 @@ def fetch_and_analyze(
 
             print("Storing data in SQLite database...")
 
-            db = ETFDatabase()
+            db = MarketDatabase()
 
             for symbol, df in etf_data.items():
 

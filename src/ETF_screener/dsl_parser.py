@@ -1,4 +1,4 @@
-"""Shared helpers for parsing ETF strategy DSL files."""
+"""Shared helpers for parsing market strategy DSL files."""
 
 from __future__ import annotations
 

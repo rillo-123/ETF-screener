@@ -1,4 +1,4 @@
-"""Backtesting engine for ETF trading strategies."""
+"""Backtesting engine for trading strategies."""
 
 import hashlib
 import logging
@@ -11,7 +11,7 @@ import pandas as pd
 
 from ETF_screener.cache_policy import cache_is_fresh, trim_cache
 from ETF_screener.config_loader import get_paths
-from ETF_screener.database import ETFDatabase
+from ETF_screener.database import MarketDatabase
 from ETF_screener.dslx import backtest_signals
 from ETF_screener.indicators import (
     calculate_adx,
@@ -228,7 +228,7 @@ class Backtester:
             self.db_path = get_paths()["data"]["etf_db"]
         else:
             self.db_path = db_path
-        # self.db = ETFDatabase(db_path) # Removed to allow pickling for multiprocessing
+        # self.db = MarketDatabase(db_path) # Removed to allow pickling for multiprocessing
         self.initial_capital = initial_capital
         self.commission = commission
         self.slippage_pct = slippage_pct
@@ -236,7 +236,7 @@ class Backtester:
     @property
     def db(self):
         """Lazy loader for database to avoid pickling issues in parallel mode."""
-        return ETFDatabase(self.db_path)
+        return MarketDatabase(self.db_path)
 
     @db.setter
     def db(self, value):
@@ -565,7 +565,7 @@ class Backtester:
         additional_indicators=None,
     ):
         if manager is None:
-            db = ETFDatabase(self.db_path)
+            db = MarketDatabase(self.db_path)
             manager = CachedStrategyManager(db)
 
         # Strategies may intentionally omit blocks (e.g., no EXIT or no FILTER).

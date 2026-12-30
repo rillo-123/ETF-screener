@@ -1,5 +1,5 @@
 """
-Central logging configuration for ETF Screener.
+Central logging configuration for Stock Screener.
 
 Call setup_logging() once at application startup (app_fast.py module level).
 Every subsequent call is a no-op that returns the existing logger.

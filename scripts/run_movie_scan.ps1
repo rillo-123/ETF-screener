@@ -24,5 +24,5 @@ if ($Plot -ne 0) {
 }
 
 $env:PYTHONPATH = "src"
-$python = "c:/Users/carlr/OneDrive/Documents/GitHub/ETF-screener/.venv/Scripts/python.exe"
+$python = Join-Path (Split-Path -Parent $PSScriptRoot) ".venv/Scripts/python.exe"
 & $python $args

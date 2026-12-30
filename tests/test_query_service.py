@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from ETF_screener.database import ETFDatabase
-from ETF_screener.query_service import ETFQueryService
+from ETF_screener.database import MarketDatabase
+from ETF_screener.query_service import MarketQueryService
 from ETF_screener.storage import ParquetStorage
 
 
@@ -28,10 +28,10 @@ def _make_history_frame(
     )
 
 
-def _make_service(tmp_path: Path) -> ETFQueryService:
+def _make_service(tmp_path: Path) -> MarketQueryService:
     storage = ParquetStorage(data_dir=str(tmp_path / "parquet"))
-    db = ETFDatabase(db_path=str(tmp_path / "etfs.db"))
-    return ETFQueryService(db=db, storage=storage)
+    db = MarketDatabase(db_path=str(tmp_path / "etfs.db"))
+    return MarketQueryService(db=db, storage=storage)
 
 
 def test_query_price_history_reads_parquet_and_applies_tail_and_columns(tmp_path):

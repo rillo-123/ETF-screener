@@ -69,8 +69,8 @@ class RefreshLoopTests(unittest.TestCase):
                 return 0
 
         def popen(command, **kwargs):
-            self.assertEqual(kwargs["env"]["ETF_SCREENER_QUEUE_SESSION"], "1")
-            self.assertNotIn("ETF_SCREENER_EMIT_TICKER_EVENTS", kwargs["env"])
+            self.assertEqual(kwargs["env"]["STOCK_SCREENER_QUEUE_SESSION"], "1")
+            self.assertNotIn("STOCK_SCREENER_EMIT_TICKER_EVENTS", kwargs["env"])
             commands.append(command)
             return FakeProcess()
 

@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from ETF_screener.dashboard import swarm_routes
-from ETF_screener.database import ETFDatabase
+from ETF_screener.database import MarketDatabase
 from ETF_screener.swarm import HOSE_SETTINGS, FOUNDER, SwarmRules, evolve, load_mutation_settings, MUTATION_SETTINGS
 from ETF_screener import swarm_backtest
 
@@ -36,7 +36,7 @@ def test_swarm_api_replays_local_sqlite_even_without_any_matches(tmp_path, monke
     prices = pd.DataFrame({
         "Date": days, "Open": 100., "High": 101., "Low": 99., "Close": 100., "Volume": 1,
     })
-    with ETFDatabase(database) as db:
+    with MarketDatabase(database) as db:
         db.insert_dataframe(prices, "AAPL")
     catalogue = tmp_path / "nasdaq-stocks-only.json"
     catalogue.write_text('{"tickers":["AAPL"]}')

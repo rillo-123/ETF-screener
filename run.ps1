@@ -80,7 +80,7 @@ if ($Help) {
     Write-Host @"
 run.ps1
 
-Single root launcher for the ETF Screener repo.
+Single root launcher for the Stock Screener repo.
 
 Usage:
   .\run.ps1                 # Start the dashboard server

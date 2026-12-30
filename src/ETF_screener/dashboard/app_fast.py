@@ -33,7 +33,7 @@ from ETF_screener.dashboard.assets import dashboard_script_urls
 from ETF_screener.dashboard.kronos_routes import router as kronos_router
 from ETF_screener.dashboard.prospects_routes import router as prospects_router
 from ETF_screener.dashboard.swarm_routes import router as swarm_router
-from ETF_screener.database import ETFDatabase
+from ETF_screener.database import MarketDatabase
 from ETF_screener.dslx import (
     DSLXError,
     DSLXInterpreter,
@@ -66,8 +66,8 @@ from ETF_screener.market_data_service import (
     filter_low_vitality_nasdaq_tickers,
     load_nasdaq_focus,
 )
-from ETF_screener.query_service import ETFQueryService
-from ETF_screener.shortlist_engine import ETFShortlistEngine
+from ETF_screener.query_service import MarketQueryService
+from ETF_screener.shortlist_engine import ShortlistEngine
 from ETF_screener.ucits_catalogue import (
     CatalogueError,
     compare_catalogue,
@@ -118,7 +118,7 @@ except ModuleNotFoundError as exc:
 
 InteractivePlotter: Any | None = _InteractivePlotter
 
-app = FastAPI(title="ETF Discovery Lab API")
+app = FastAPI(title="Stock Screener API")
 app.include_router(kronos_router)
 app.include_router(prospects_router)
 app.include_router(swarm_router)
@@ -1416,7 +1416,7 @@ def _cached_dashboard_tickers(
 ) -> tuple[str, ...]:
     """Cache the home-page ticker list until market data advances."""
     blacklist = _cached_blacklist_tickers()
-    with ETFDatabase(db_path=db_path) as db:
+    with MarketDatabase(db_path=db_path) as db:
         conn = db._get_connection()
         tickers = pd.read_sql_query(
             "SELECT DISTINCT ticker FROM etf_data ORDER BY ticker", conn
@@ -1447,7 +1447,7 @@ def _cached_dashboard_universe(
     db_metadata: dict[str, dict[str, object]] = {}
 
     if tickers:
-        with ETFDatabase(db_path=db_path) as db:
+        with MarketDatabase(db_path=db_path) as db:
             conn = db._get_connection()
             metadata_df = pd.read_sql_query(
                 "SELECT ticker, name, issuer, asset_class, region, source FROM etf_metadata",
@@ -1560,7 +1560,7 @@ def _cached_screen_universe(
 ) -> tuple[str, ...]:
     """Cache the expensive ticker-universe query until market data advances."""
     blacklist = _cached_blacklist_tickers()
-    with ETFDatabase(db_path=db_path) as db:
+    with MarketDatabase(db_path=db_path) as db:
         conn = db._get_connection()
         universe_query = """
             WITH agg AS (
@@ -1615,7 +1615,7 @@ def _cached_backtest_universe(
 ) -> tuple[str, ...]:
     """Cache the raw backtest ticker universe until market data advances."""
     blacklist = _cached_blacklist_tickers()
-    with ETFDatabase(db_path=db_path) as db:
+    with MarketDatabase(db_path=db_path) as db:
         conn = db._get_connection()
         tickers = pd.read_sql_query(
             "SELECT DISTINCT ticker FROM etf_data ORDER BY ticker", conn
@@ -2029,7 +2029,7 @@ def _continuous_snapshot_payload(
 
 def _scoped_shortlist_cache_key(
     *,
-    db: ETFDatabase,
+    db: MarketDatabase,
     scan_scope: str,
     tickers: list[str],
 ) -> str:
@@ -2039,7 +2039,7 @@ def _scoped_shortlist_cache_key(
         "tickers": [str(ticker).upper() for ticker in tickers],
         "latest_market_date": _latest_market_date_for(db),
         "artifact_version": str(
-            getattr(ETFShortlistEngine, "ARTIFACT_VERSION", "shortlist_v1")
+            getattr(ShortlistEngine, "ARTIFACT_VERSION", "shortlist_v1")
         ),
     }
     return hashlib.sha256(
@@ -2394,7 +2394,7 @@ def _evaluate_playbook_rules(frame: pd.DataFrame) -> dict[str, object]:
 
 
 def _prefilter_playbook_tickers(
-    db: ETFDatabase,
+    db: MarketDatabase,
     tickers: list[str],
     latest_market_date: str | None,
 ) -> list[str] | None:
@@ -2421,7 +2421,7 @@ def _prefilter_playbook_tickers(
 
 def _resolve_shortlist_universe(
     *,
-    db: ETFDatabase,
+    db: MarketDatabase,
     scan_scope: object | None = None,
     ticker_list: str | None = None,
     apply_nasdaq_vitality_filter: bool = True,
@@ -2451,11 +2451,11 @@ def _resolve_shortlist_universe(
 
 # Database access function (FastAPI style)
 def get_db():
-    return ETFDatabase(db_path=get_paths()["data"]["etf_db"])
+    return MarketDatabase(db_path=get_paths()["data"]["etf_db"])
 
 
-def get_query_service() -> ETFQueryService:
-    return ETFQueryService(db=get_db())
+def get_query_service() -> MarketQueryService:
+    return MarketQueryService(db=get_db())
 
 
 def _latest_market_date_for(db) -> str | None:
@@ -3050,7 +3050,7 @@ async def ticker_universe():
 async def query_catalog():
     """Describe the supported structured dashboard and CLI query surfaces."""
     db = get_db()
-    service = ETFQueryService(db=db)
+    service = MarketQueryService(db=db)
     catalog = service.query_catalog()
     try:
         catalog["tickers"] = list(
@@ -3453,7 +3453,7 @@ async def shortlist(
     scan_scope: Optional[str] = None,
     ticker_list: Optional[str] = None,
 ):
-    """Return the cached ETF shortlist, rebuilding it only when needed."""
+    """Return the cached shortlist, rebuilding it only when needed."""
     safe_limit = max(1, min(int(limit), 250))
     safe_label = label.title() if label else None
     if safe_label not in {None, "Buy", "Watch", "Skip"}:
@@ -3469,7 +3469,7 @@ async def shortlist(
     is_scoped_shortlist = normalized_scope in {"list", "sweden", "nasdaq", "norway", "denmark"} or bool(
         str(ticker_list or "").strip()
     )
-    engine = ETFShortlistEngine(
+    engine = ShortlistEngine(
         db_path=str(db.db_path),
         metadata_path=str(_market_source_config(normalized_scope)[0]),
         metadata_map_override=(
@@ -3595,7 +3595,7 @@ async def playbook(
     is_scoped_playbook = normalized_scope in {"list", "sweden", "nasdaq", "norway", "denmark"} or bool(
         str(ticker_list or "").strip()
     )
-    engine = ETFShortlistEngine(
+    engine = ShortlistEngine(
         db_path=str(db.db_path),
         metadata_path=str(_market_source_config(normalized_scope)[0]),
         metadata_map_override=(
@@ -4417,8 +4417,8 @@ async def screen(
                 # already used ``db`` on its request thread, so the worker must
                 # open and close its own connection instead of capturing it.
                 worker_db = (
-                    ETFDatabase(db_path=db_path)
-                    if isinstance(db, ETFDatabase)
+                    MarketDatabase(db_path=db_path)
+                    if isinstance(db, MarketDatabase)
                     else db  # Lightweight test doubles do not own SQLite handles.
                 )
                 try:
@@ -4822,7 +4822,7 @@ async def screen(
             active=False,
         )
 
-        # Return matched ETFs along with errors for the UI
+        # Return matched tickers along with errors for the UI
         payload = {
             "matches": matches,
             "errors": errors[:50],  # Limit errors returned to UI

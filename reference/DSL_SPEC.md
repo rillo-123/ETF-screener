@@ -314,7 +314,7 @@ Numeric values in conditions can use K (thousands) or M (millions).
 ---
 
 ## Technical Details
-The DSL is parsed in [src/ETF_screener/backtester.py](src/ETF_screener/backtester.py) and evaluated using `pandas.eval()`. 
+The DSL is parsed in [src/ETF_screener/backtester.py](src/ETF_screener/backtester.py) and evaluated using `pandas.eval()`.
 1. `cross_up` and `cross_down` are expanded into logical expressions.
 2. `was_true` is expanded by injecting `_dN` delays into symbols.
 3. Symbols are dynamically matched and calculated via `CachedStrategyManager`.

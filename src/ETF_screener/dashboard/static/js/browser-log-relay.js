@@ -90,5 +90,5 @@
         ]);
       });
 
-      _orig.info("[ETF-Logger] Browser console → /api/log relay active");
+      _orig.info("[Screener Logger] Browser console → /api/log relay active");
     })();

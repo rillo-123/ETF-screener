@@ -68,7 +68,7 @@ def test_nasdaq_catalogue_overrides_legacy_metadata_source(monkeypatch):
     monkeypatch.setattr(dashboard, "_cached_etf_metadata_map", lambda: {})
     monkeypatch.setattr(dashboard, "_load_metadata_file_map", lambda path: {"AAA": {}})
     monkeypatch.setattr(dashboard, "load_nasdaq_focus", lambda: {"AAA"})
-    monkeypatch.setattr(dashboard, "ETFDatabase", MagicMock())
+    monkeypatch.setattr(dashboard, "MarketDatabase", MagicMock())
     monkeypatch.setattr(
         dashboard.pd,
         "read_sql_query",
@@ -123,7 +123,7 @@ def test_external_override_requires_marker_on_every_access(tmp_path, monkeypatch
     )
     monkeypatch.setattr(config_loader, "CONFIG_DIR", config)
     monkeypatch.setattr(config_loader, "_paths_cache", None)
-    monkeypatch.delenv("ETF_SCREENER_IGNORE_LOCAL_PATHS")
+    monkeypatch.delenv("STOCK_SCREENER_IGNORE_LOCAL_PATHS")
     with pytest.raises(RuntimeError, match="Connect the Kingston"):
         config_loader.get_paths()
     marker = external / ".etf-screener-storage"
@@ -164,7 +164,7 @@ def test_local_storage_mode_uses_repo_paths_without_external_drive(tmp_path, mon
     )
     monkeypatch.setattr(config_loader, "CONFIG_DIR", config)
     monkeypatch.setattr(config_loader, "_paths_cache", None)
-    monkeypatch.delenv("ETF_SCREENER_IGNORE_LOCAL_PATHS")
+    monkeypatch.delenv("STOCK_SCREENER_IGNORE_LOCAL_PATHS")
 
     paths = config_loader.get_paths()
     assert paths["data"] == {

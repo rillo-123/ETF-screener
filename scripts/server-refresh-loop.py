@@ -22,11 +22,13 @@ EXPORT_INTERVAL_SECONDS = 60
 def refresh_once(*, queue_kronos: bool = True) -> int:
     environment = os.environ.copy()
     environment["PYTHONPATH"] = str(ROOT / "src")
-    environment["ETF_SCREENER_YAHOO_REQUEST_INTERVAL"] = "1.0"
+    environment["STOCK_SCREENER_YAHOO_REQUEST_INTERVAL"] = "1.0"
+    environment.pop("STOCK_SCREENER_EMIT_TICKER_EVENTS", None)
+    environment.pop("STOCK_SCREENER_QUEUE_SESSION", None)
     environment.pop("ETF_SCREENER_EMIT_TICKER_EVENTS", None)
     environment.pop("ETF_SCREENER_QUEUE_SESSION", None)
     if queue_kronos:
-        environment["ETF_SCREENER_QUEUE_SESSION"] = "1"
+        environment["STOCK_SCREENER_QUEUE_SESSION"] = "1"
     with subprocess.Popen(
         [
             str(PYTHON), "-u", str(REFRESH), "--complete", "--idle", "--stream-dslx",

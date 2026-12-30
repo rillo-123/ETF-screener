@@ -82,7 +82,7 @@ def test_yahoo_rate_limit_opens_shared_circuit_without_ticker_retries(monkeypatc
 
 
 def test_diagnostics_record_underlying_request_error_without_token(monkeypatch, capsys):
-    monkeypatch.setenv("ETF_SCREENER_YAHOO_DIAGNOSTICS", "1")
+    monkeypatch.setenv("STOCK_SCREENER_YAHOO_DIAGNOSTICS", "1")
     monkeypatch.setattr(yfinance_fetcher, "YAHOO_MIN_REQUEST_INTERVAL_SECONDS", 0.0)
     monkeypatch.setattr(yfinance_fetcher, "_retry_pause", lambda *_args: None)
     options = []

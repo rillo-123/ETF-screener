@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from ETF_screener import market_data_service
-from ETF_screener.database import ETFDatabase
+from ETF_screener.database import MarketDatabase
 from ETF_screener.delisting_tracker import DelistingTracker
 from ETF_screener.indicators import add_indicators
 from ETF_screener.market_data_service import (
@@ -117,7 +117,7 @@ def test_market_data_refresher_status_marks_stale_data(tmp_path):
         json.dumps({"AAA.DE": {"name": "Alpha ETF"}}), encoding="utf-8"
     )
 
-    db = ETFDatabase(db_path=str(db_path))
+    db = MarketDatabase(db_path=str(db_path))
     stale_day = (date.today() - timedelta(days=8)).isoformat()
     df = pd.DataFrame(
         {
@@ -170,7 +170,7 @@ def test_market_data_refresher_excludes_blacklisted_tickers(tmp_path):
     )
 
     today = date.today().isoformat()
-    db = ETFDatabase(db_path=str(db_path))
+    db = MarketDatabase(db_path=str(db_path))
     db.insert_dataframe(
         pd.DataFrame(
             {
@@ -236,7 +236,7 @@ def test_missing_only_refresh_ignores_existing_stale_tickers(tmp_path):
         ),
         encoding="utf-8",
     )
-    db = ETFDatabase(db_path=str(db_path))
+    db = MarketDatabase(db_path=str(db_path))
     db.insert_dataframe(
         pd.DataFrame(
             {
@@ -394,7 +394,7 @@ def test_market_data_refresher_refreshes_and_rebuilds_shortlist(tmp_path, monkey
             return pd.DataFrame()
 
     monkeypatch.setattr(
-        "ETF_screener.market_data_service.ETFShortlistEngine",
+        "ETF_screener.market_data_service.ShortlistEngine",
         FakeShortlistEngine,
     )
 
@@ -406,7 +406,7 @@ def test_market_data_refresher_refreshes_and_rebuilds_shortlist(tmp_path, monkey
     )
 
     result = refresher.refresh_market_data(force=True, max_workers=1)
-    db = ETFDatabase(db_path=str(db_path))
+    db = MarketDatabase(db_path=str(db_path))
     latest_business_day = pd.bdate_range(end=pd.Timestamp(date.today()), periods=1)[
         0
     ].date()
@@ -514,7 +514,7 @@ def test_market_data_refresher_prioritizes_newest_cached_tickers(tmp_path, monke
         ),
         encoding="utf-8",
     )
-    db = ETFDatabase(db_path=str(db_path))
+    db = MarketDatabase(db_path=str(db_path))
     expected_day = MarketDataRefresher._expected_market_day()
     for ticker, age in (("OLDER.DE", 8), ("NEWER.DE", 2)):
         candle_day = expected_day - timedelta(days=age)
@@ -581,7 +581,7 @@ def test_market_data_refresher_zero_day_threshold_tops_up_yesterday(tmp_path):
     )
 
     yesterday = date.today() - timedelta(days=1)
-    db = ETFDatabase(db_path=str(db_path))
+    db = MarketDatabase(db_path=str(db_path))
     db.insert_dataframe(
         pd.DataFrame(
             {
@@ -668,7 +668,7 @@ def test_market_data_refresher_fetches_only_missing_tail_for_stale_ticker(tmp_pa
         )
     )
 
-    db = ETFDatabase(db_path=str(db_path))
+    db = MarketDatabase(db_path=str(db_path))
     storage = ParquetStorage(data_dir=str(tmp_path / "parquet"))
     db.insert_dataframe(existing_df, "AAA.DE")
     storage.save_etf_data(existing_df, "AAA.DE")
@@ -791,7 +791,7 @@ def test_market_data_refresher_preserves_timezone_aware_fresh_rows(tmp_path):
         }
     )
 
-    db = ETFDatabase(db_path=str(db_path))
+    db = MarketDatabase(db_path=str(db_path))
     storage = ParquetStorage(data_dir=str(tmp_path / "parquet"))
     db.insert_dataframe(existing_df, "AAA.DE")
     storage.save_etf_data(existing_df, "AAA.DE")
@@ -837,7 +837,7 @@ def test_market_data_refresher_preserves_timezone_aware_fresh_rows(tmp_path):
 
 def test_filter_low_vitality_nasdaq_tickers_keeps_only_actionable_symbols(tmp_path):
     db_path = tmp_path / "etfs.db"
-    db = ETFDatabase(db_path=str(db_path))
+    db = MarketDatabase(db_path=str(db_path))
     dates = pd.date_range(end=pd.Timestamp(date.today()), periods=60, freq="B")
 
     lively = pd.DataFrame(
@@ -874,7 +874,7 @@ def test_filter_low_vitality_nasdaq_tickers_keeps_only_actionable_symbols(tmp_pa
 
 def test_nasdaq_vitality_query_is_limited_to_candidate_symbols(tmp_path):
     db_path = tmp_path / "etfs.db"
-    db = ETFDatabase(db_path=str(db_path))
+    db = MarketDatabase(db_path=str(db_path))
     dates = pd.date_range(end=pd.Timestamp(date.today()), periods=60, freq="B")
     lively = pd.DataFrame(
         {
@@ -1046,7 +1046,7 @@ def test_empty_delta_does_not_count_as_refreshed(tmp_path):
     blacklist_path = tmp_path / "blacklist.json"
     blacklist_path.write_text("{}", encoding="utf-8")
     stale_day = MarketDataRefresher._expected_market_day() - timedelta(days=7)
-    db = ETFDatabase(db_path=str(tmp_path / "etfs.db"))
+    db = MarketDatabase(db_path=str(tmp_path / "etfs.db"))
     db.insert_dataframe(
         pd.DataFrame(
             {
@@ -1087,7 +1087,7 @@ def test_partial_history_is_quarantined_without_delisting(tmp_path):
     session = MarketDataRefresher._expected_market_day()
     old_day = session - timedelta(days=7)
     partial_day = session - timedelta(days=2)
-    db = ETFDatabase(db_path=str(tmp_path / "etfs.db"))
+    db = MarketDatabase(db_path=str(tmp_path / "etfs.db"))
     db.insert_dataframe(
         pd.DataFrame(
             {
@@ -1148,7 +1148,7 @@ def test_market_data_refresh_prunes_rolling_window_when_already_fresh(tmp_path):
     )
     expected_day = MarketDataRefresher._expected_market_day()
     old_day = expected_day - timedelta(days=60)
-    db = ETFDatabase(db_path=str(db_path))
+    db = MarketDatabase(db_path=str(db_path))
     db.insert_dataframe(
         pd.DataFrame(
             {
@@ -1181,7 +1181,7 @@ def test_market_data_refresh_prunes_rolling_window_when_already_fresh(tmp_path):
 
 
 def test_database_rejects_nonpositive_retention_window(tmp_path):
-    db = ETFDatabase(db_path=str(tmp_path / "etfs.db"))
+    db = MarketDatabase(db_path=str(tmp_path / "etfs.db"))
 
     try:
         db.prune_old_data(days_to_keep=0)
@@ -1209,7 +1209,7 @@ def test_market_data_normalization_discards_incomplete_candles():
 
 
 def test_database_prunes_incomplete_candles(tmp_path):
-    db = ETFDatabase(db_path=str(tmp_path / "etfs.db"))
+    db = MarketDatabase(db_path=str(tmp_path / "etfs.db"))
     conn = db._get_connection()
     conn.execute(
         """
@@ -1285,7 +1285,7 @@ def test_completed_session_skips_current_tickers_and_caps_fetch_window(tmp_path)
         encoding="utf-8",
     )
     db_path = tmp_path / "prices.db"
-    db = ETFDatabase(db_path=str(db_path))
+    db = MarketDatabase(db_path=str(db_path))
     for symbol, day in (("AAA", session), ("BBB", session - timedelta(days=1))):
         db.insert_dataframe(pd.DataFrame({
             "Date": [pd.Timestamp(day)], "Open": [10.0], "High": [11.0],
@@ -1326,7 +1326,7 @@ def test_post_close_refresh_rechecks_candles_saved_before_cutoff(tmp_path):
         encoding="utf-8",
     )
     db_path = tmp_path / "prices.db"
-    db = ETFDatabase(db_path=str(db_path))
+    db = MarketDatabase(db_path=str(db_path))
     frame = pd.DataFrame({
         "Date": [pd.Timestamp(session)], "Open": [10.0], "High": [11.0],
         "Low": [9.0], "Close": [10.5], "Volume": [100_000],
@@ -1393,7 +1393,7 @@ def test_local_parquet_rejects_string_boolean(tmp_path, monkeypatch):
 
     monkeypatch.setattr(config_loader, "CONFIG_DIR", tmp_path)
     monkeypatch.setattr(config_loader, "_paths_cache", None)
-    monkeypatch.delenv("ETF_SCREENER_IGNORE_LOCAL_PATHS", raising=False)
+    monkeypatch.delenv("STOCK_SCREENER_IGNORE_LOCAL_PATHS", raising=False)
     (tmp_path / "paths.json").write_text("{}")
     (tmp_path / "paths.local.json").write_text('{"write_parquet_in_local_mode":"false"}')
     with pytest.raises(ValueError, match="write_parquet"):

@@ -1,4 +1,4 @@
-"""Shared query service for Parquet-backed ETF data exploration."""
+"""Shared query service for Parquet-backed market data exploration."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Any, Iterable
 
 import pandas as pd
 
-from ETF_screener.database import ETFDatabase
+from ETF_screener.database import MarketDatabase
 from ETF_screener.market_data_service import (
     MarketDataRefresher,
     filter_low_vitality_nasdaq_tickers,
@@ -173,16 +173,16 @@ def _frame_to_rows(frame: pd.DataFrame) -> list[dict[str, Any]]:
     return rows
 
 
-class ETFQueryService:
+class MarketQueryService:
     """Provide a stable query layer over Parquet and cached artifacts."""
 
     def __init__(
         self,
         *,
-        db: ETFDatabase | None = None,
+        db: MarketDatabase | None = None,
         storage: ParquetStorage | None = None,
     ) -> None:
-        self.db = db or ETFDatabase()
+        self.db = db or MarketDatabase()
         self.storage = storage or ParquetStorage()
 
     def query_catalog(self) -> dict[str, Any]:
@@ -202,7 +202,7 @@ class ETFQueryService:
                 {
                     "key": SHORTLIST_DATASET,
                     "label": "Shortlist Snapshot",
-                    "description": "Cached shortlist artifacts with labels and ETF scoring.",
+                    "description": "Cached shortlist artifacts with labels and instrument scoring.",
                 },
             ],
             SIGNAL_SCAN_DATASET: {
@@ -1996,3 +1996,6 @@ def render_query_result(
         return "No rows returned."
     frame = pd.DataFrame(rows)
     return str(frame.to_string(index=False))
+
+
+ETFQueryService = MarketQueryService

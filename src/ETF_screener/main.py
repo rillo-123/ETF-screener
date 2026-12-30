@@ -1,4 +1,4 @@
-"""Entry point for ETF screener CLI."""
+"""Entry point for Stock Screener CLI."""
 
 import argparse
 import io
@@ -27,7 +27,7 @@ import pandas as pd
 from tqdm import tqdm
 
 
-from ETF_screener.database import ETFDatabase
+from ETF_screener.database import MarketDatabase
 from ETF_screener.backtester import Backtester
 from ETF_screener.etf_discovery import ETFDiscovery
 from ETF_screener.delisting_tracker import DelistingTracker
@@ -41,8 +41,8 @@ from ETF_screener.market_data_provider import create_market_data_provider
 
 from ETF_screener.hotlist import generate_hotlist
 from ETF_screener.plotter_plotly import InteractivePlotter
-from ETF_screener.query_service import ETFQueryService, render_query_result
-from ETF_screener.screener import ETFScreener
+from ETF_screener.query_service import MarketQueryService, render_query_result
+from ETF_screener.screener import StockScreener
 from ETF_screener.dsl_parser import parse_strategy_scripts
 
 from ETF_screener.strategy_manager import CachedStrategyManager
@@ -182,7 +182,7 @@ def run_query_cli(
     output_path: str | None = None,
 ) -> None:
     """Run a structured data query against the shared query service."""
-    service = ETFQueryService()
+    service = MarketQueryService()
     result = service.run_query(
         dataset,
         ticker=ticker,
@@ -225,10 +225,10 @@ def fetch_and_analyze(
     plot_results: bool = False,
 ) -> None:
     """
-    Fetch ETF data, calculate indicators, save to storage, and generate plots.
+    Fetch market data, calculate indicators, save to storage, and generate plots.
 
     Args:
-        symbols: List of ETF symbols to fetch
+        symbols: List of ticker symbols to fetch
         days: Number of days of historical data
         api_key: Finnhub API key (only for Finnhub source)
         data_dir: Directory to store parquet files
@@ -280,7 +280,7 @@ def fetch_and_analyze(
 
         if not quiet:
             print(
-                f"Fetching {interval} data for {len(symbols)} ETFs "
+                f"Fetching {interval} data for {len(symbols)} tickers "
                 f"(past {days} days)..."
             )
 
@@ -320,7 +320,7 @@ def fetch_and_analyze(
             if not quiet:
                 print("Storing data in SQLite database...")
 
-            db = ETFDatabase()
+            db = MarketDatabase()
 
             for symbol, df in etf_data.items():
 
@@ -388,14 +388,14 @@ def fetch_and_analyze(
 
 def list_saved_etfs(data_dir: str = "data") -> None:
     """
-    List all saved ETFs in parquet storage and show database statistics.
+    List all saved tickers in parquet storage and show database statistics.
 
     Args:
         data_dir: Directory containing parquet files
     """
     # Show Database Stats first
     try:
-        db = ETFDatabase()
+        db = MarketDatabase()
         db_tickers = db.get_tickers()
         print("\n[DATABASE] Database Statistics:")
         print(f"  - Total Tickers: {len(db_tickers)}")
@@ -417,7 +417,7 @@ def list_saved_etfs(data_dir: str = "data") -> None:
                     f"  {symbol}: {len(df)} rows, {df['Date'].min().date()} to {df['Date'].max().date()}"
                 )
     else:
-        print(f"No ETF Parquet files found in {data_dir}")
+        print(f"No market data Parquet files found in {data_dir}")
 
 
 def screen_etfs(
@@ -447,15 +447,15 @@ def screen_etfs(
 ) -> None:
     """
 
-    Screen ETFs by volume criteria. Fetches from online if not in cache (DB).
+    Screen tickers by volume criteria. Fetches from online if not in cache (DB).
 
-    Stores fetched data in DB as cache for future runs. Returns ALL matching ETFs.
+    Stores fetched data in DB as cache for future runs. Returns ALL matching tickers.
 
 
 
     Args:
 
-        symbols: List of ETF symbols to screen (if None, screens all from etfs.json)
+        symbols: List of ticker symbols to screen (if None, screens all from etfs.json)
 
         nof_etfs: Ignored - returns ALL ETFs matching criteria
 
@@ -484,8 +484,8 @@ def screen_etfs(
         st_multiplier: Supertrend multiplier (default 3.0)
         red_streak_min: Minimum consecutive RED days to include (0 = all, 10+ = likely reversal)
         conditions: Dict of conditional filters {field: [(operator, threshold), ...]}
-        name_filter: Substring to match against ETF name
-        plot_results: Whether to generate plots for matched ETFs
+        name_filter: Substring to match against instrument name
+        plot_results: Whether to generate plots for matched tickers
         plot_dir: Directory to save plots
         plot_format: Format for plots (html)
         clean_plots: Wipe the plot directory before starting
@@ -503,7 +503,7 @@ def screen_etfs(
                     if f.is_file():
                         f.unlink()
 
-        db = ETFDatabase()
+        db = MarketDatabase()
         manager = CachedStrategyManager(db)
 
         if symbols:
@@ -569,7 +569,7 @@ def screen_etfs(
 
             if not etfs_file.exists():
 
-                print(f"Error: {etfs_file} not found. Run 'etfs discover' first.")
+                print(f"Error: {etfs_file} not found. Run 'stock-screener discover' first.")
 
                 db.close()
 
@@ -639,7 +639,7 @@ def screen_etfs(
 
                 return
 
-        screener = ETFScreener(db=db, api_key=api_key)
+        screener = StockScreener(db=db, api_key=api_key)
 
         print(
             f"Screening ALL ETFs (last {days} days, avg volume >= {min_avg_volume:,})...\n"
@@ -1028,7 +1028,7 @@ def screen_etfs(
         screener.print_results(results, format_name=format_name)
 
         if results.empty:
-            print("\n[WARNING] No ETFs matched the criteria.")
+            print("\n[WARNING] No tickers matched the criteria.")
         elif plot_results:
             if clean_plots and Path(plot_dir).exists():
                 print(f"Cleaning plots directory: {plot_dir}...")
@@ -1312,7 +1312,7 @@ def refresh_database(
             print(f"[OK] Found {len(tickers)} tickers in CSV (including blacklisted)\n")
 
         # Initialize database
-        db = ETFDatabase()
+        db = MarketDatabase()
 
         fetcher = create_market_data_provider()
 
@@ -1499,8 +1499,8 @@ def main() -> None:
     """Main CLI entry point."""
 
     parser = argparse.ArgumentParser(
-        prog="etfs",
-        description="ETF Screener - Swing trading analysis for XETRA ETFs with technical indicators",
+        prog="stock-screener",
+        description="Stock Screener - Swing trading analysis for Nasdaq, Stockholm, and Xetra listings",
         epilog="""
 
 ======================== QUICK START GUIDE ========================
@@ -1509,65 +1509,65 @@ def main() -> None:
 
 [START] FIRST TIME SETUP:
 
-   1. Extract ETF list:          etfs extract
+   1. Extract ETF list:          stock-screener extract
 
-   2. Refresh database:           etfs refresh --depth 365
+   2. Refresh database:           stock-screener refresh --depth 365
 
-   3. Screen for opportunities:   etfs screener --aVol 50K --days 10 --swing
+   3. Screen for opportunities:   stock-screener screener --aVol 50K --days 10 --swing
 
 
 
 [DAILY] DAILY WORKFLOW:
 
-   * Quick refresh:               etfs refresh --depth 30
+   * Quick refresh:               stock-screener refresh --depth 30
 
-   * Find swing setups:           etfs screener --swing --aVol 50K
+   * Find swing setups:           stock-screener screener --swing --aVol 50K
 
-   * Check uptrends:              etfs screener --supt green --aVol 50K
+   * Check uptrends:              stock-screener screener --supt green --aVol 50K
 
 
 
 [FIND] DISCOVERY:
 
-   * Validate specific ETFs:      etfs discover EXS1.DE EUNG.DE
+   * Validate specific ETFs:      stock-screener discover EXS1.DE EUNG.DE
 
-   * Discover all (5-10 min):     etfs discover-all --workers 5
+   * Discover all (5-10 min):     stock-screener discover-all --workers 5
 
 
 
 [DATA] SCREENING EXAMPLES:
 
-   * Screen by volume:            etfs screener --aVol 100K --days 10
+   * Screen by volume:            stock-screener screener --aVol 100K --days 10
 
-   * Swing-ready setups:          etfs screener --swing --swing-pull 2.0 --aVol 50K
+   * Swing-ready setups:          stock-screener screener --swing --swing-pull 2.0 --aVol 50K
 
-   * Weekly trends (GREEN):       etfs screener --supt green --timeframe 1W --aVol 100K
+   * Weekly trends (GREEN):       stock-screener screener --supt green --timeframe 1W --aVol 100K
 
-   * Reversal candidates (RED):   etfs screener --supt red --red-streak 10 --aVol 50K
+   * Reversal candidates (RED):   stock-screener screener --supt red --red-streak 10 --aVol 50K
 
 
 
 [SAVE] DATA MANAGEMENT:
 
-   * Fetch specific ETFs:         etfs fetch EXS1.DE EUNG.DE --days 365
+   * Fetch specific ETFs:         stock-screener fetch EXS1.DE EUNG.DE --days 365
 
-   * List cached data:            etfs list
+   * List cached data:            stock-screener list
 
-   * Database rebuild:            etfs refresh --depth 365 --force
+   * Database rebuild:            stock-screener refresh --depth 365 --force
 
 
 
 [VIEW] OUTPUT FORMATS:
 
-   * Compact (volume only):       etfs screener --format compact
+   * Compact (volume only):       stock-screener screener --format compact
 
-   * Default (indicators):        etfs screener --format default
+   * Default (indicators):        stock-screener screener --format default
 
-   * Detailed (full data):        etfs screener --format detailed
+   * Detailed (full data):        stock-screener screener --format detailed
 
 
 
-[HELP] For detailed help on a command: etfs <command> --help
+[HELP] For detailed help on a command: stock-screener <command> --help
 
 
 
@@ -1583,14 +1583,14 @@ def main() -> None:
 
     fetch_parser = subparsers.add_parser(
         "fetch",
-        help="Fetch & analyze ETF data: parquet + plots",
+        help="Fetch & analyze market data: parquet + plots",
         description="Download historical data, calculate indicators, save data & generate charts",
     )
 
     fetch_parser.add_argument(
         "symbols",
         nargs="+",
-        help="ETF symbols to fetch (e.g., EXS1.DE EUNG.DE)",
+        help="Ticker symbols to fetch (e.g., EXS1.DE EUNG.DE)",
     )
 
     fetch_parser.add_argument(
@@ -1628,7 +1628,7 @@ def main() -> None:
     fetch_parser.add_argument(
         "--plot",
         action="store_true",
-        help="Generate analysis plots for fetched ETFs",
+        help="Generate analysis plots for fetched tickers",
     )
 
     fetch_parser.add_argument(
@@ -1662,8 +1662,8 @@ def main() -> None:
 
     list_parser = subparsers.add_parser(
         "list",
-        help="View cached ETF data",
-        description="Show all ETFs in database with data range",
+        help="View cached market data",
+        description="Show all tickers in database with data range",
     )
 
     list_parser.add_argument(
@@ -1676,21 +1676,21 @@ def main() -> None:
 
     screener_parser = subparsers.add_parser(
         "screener",
-        help="Find ETFs matching criteria: volume, trends, signals",
-        description="Screen cached ETF data by volume, technical indicators, and trend patterns",
+        help="Find tickers matching criteria: volume, trends, signals",
+        description="Screen cached market data by volume, technical indicators, and trend patterns",
     )
 
     screener_parser.add_argument(
         "symbols",
         nargs="*",
-        help="ETF symbols to screen (e.g., EXS1.DE EUNG.DE). If empty, screens all in database.",
+        help="Ticker symbols to screen (e.g., EXS1.DE EUNG.DE). If empty, screens all in database.",
     )
 
     screener_parser.add_argument(
         "--nofEtfs",
         type=int,
         default=None,
-        help="Number of top ETFs to return (default from output_formats.json config, or 10)",
+        help="Number of top tickers to return (default from output_formats.json config, or 10)",
     )
 
     screener_parser.add_argument(
@@ -1804,13 +1804,13 @@ def main() -> None:
         "--name",
         type=str,
         default=None,
-        help="Filter ETFs by name (case-insensitive substring match)",
+        help="Filter instruments by name (case-insensitive substring match)",
     )
 
     screener_parser.add_argument(
         "--plot",
         action="store_true",
-        help="Generate plots for matching ETFs",
+        help="Generate plots for matching tickers",
     )
 
     screener_parser.add_argument(
@@ -2046,7 +2046,7 @@ def main() -> None:
     query_parser = subparsers.add_parser(
         "query",
         help="Run structured queries over Parquet history and cached artifacts",
-        description="Explore stored ETF data through a stable query service shared by the CLI and dashboard.",
+        description="Explore stored market data through a stable query service shared by the CLI and dashboard.",
     )
     query_parser.add_argument(
         "--dataset",

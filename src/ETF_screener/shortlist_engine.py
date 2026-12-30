@@ -10,12 +10,12 @@ from typing import Any, Optional
 
 import pandas as pd
 
-from ETF_screener.database import ETFDatabase
+from ETF_screener.database import MarketDatabase
 from ETF_screener.indicators import add_indicators
 from ETF_screener.storage import ParquetStorage
 
 
-class ETFShortlistEngine:
+class ShortlistEngine:
     """Compute an ETF-first shortlist snapshot and persist it for reuse."""
 
     ARTIFACT_VERSION = "shortlist_v1"
@@ -37,7 +37,7 @@ class ETFShortlistEngine:
         metadata_map_override: Optional[dict[str, dict[str, Any]]] = None,
         storage: Optional[ParquetStorage] = None,
     ):
-        self.db = ETFDatabase(db_path=db_path)
+        self.db = MarketDatabase(db_path=db_path)
         self.storage = storage or ParquetStorage()
         self.metadata_path = Path(metadata_path or "config/xetra.json")
         self.metadata_map = (
@@ -157,7 +157,7 @@ class ETFShortlistEngine:
         df = self.storage.load_etf_data(ticker)
         df = self._normalize_frame(df)
         if df.empty:
-            with ETFDatabase(db_path=str(self.db.db_path)) as db:
+            with MarketDatabase(db_path=str(self.db.db_path)) as db:
                 df = db.get_ticker_data(ticker, days=320)
             df = self._normalize_frame(df)
 
@@ -611,3 +611,6 @@ class ETFShortlistEngine:
             )
 
         return self.db.get_shortlist(limit=limit, label=label)
+
+
+ETFShortlistEngine = ShortlistEngine

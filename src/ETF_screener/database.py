@@ -1,4 +1,4 @@
-"""SQLite database interface for ETF data persistence."""
+"""SQLite database interface for market data persistence."""
 
 import sqlite3
 import time
@@ -81,8 +81,8 @@ def read_kronos_history(
     )
 
 
-class ETFDatabase:
-    """SQLite database for storing and querying ETF data."""
+class MarketDatabase:
+    """SQLite database for storing and querying market data."""
 
     def __init__(self, db_path: str | None = None):
         """
@@ -158,7 +158,7 @@ class ETFDatabase:
         conn = self._connect()
         cursor = conn.cursor()
 
-        # Create ETF data table with proper indexing
+        # Create market data table with proper indexing
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS etf_data (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -276,10 +276,10 @@ class ETFDatabase:
         signal: int = 0,
     ) -> None:
         """
-        Insert or update ETF data record.
+        Insert or update market data record.
 
         Args:
-            ticker: ETF ticker symbol
+            ticker: ticker symbol
             date: Trading date (YYYY-MM-DD)
             open_price: Opening price
             high: High price
@@ -343,11 +343,11 @@ class ETFDatabase:
 
     def insert_dataframe(self, df: pd.DataFrame, ticker: str) -> None:
         """
-        Insert DataFrame of ETF data into database.
+        Insert DataFrame of market data into database.
 
         Args:
             df: DataFrame with columns: Date, Open, High, Low, Close, Volume, etc.
-            ticker: ETF ticker symbol
+            ticker: ticker symbol
         """
         extra_fields = tuple(name for name in ADDITIONAL_PRICE_FIELDS if name in df.columns)
         data_to_insert = []
@@ -426,15 +426,15 @@ class ETFDatabase:
         end_date: Optional[str] = None,
     ) -> pd.DataFrame:
         """
-        Retrieve ETF data for a ticker.
+        Retrieve market data for a ticker.
 
         Args:
-            ticker: ETF ticker symbol
+            ticker: ticker symbol
             start_date: Start date (YYYY-MM-DD)
             end_date: End date (YYYY-MM-DD)
 
         Returns:
-            DataFrame with ETF data
+            DataFrame with market data
         """
         conn = self._get_connection()
 
@@ -521,7 +521,7 @@ class ETFDatabase:
         Check if ticker data exists in database.
 
         Args:
-            ticker: ETF ticker symbol
+            ticker: ticker symbol
 
         Returns:
             True if ticker exists
@@ -539,7 +539,7 @@ class ETFDatabase:
         Get latest date for a ticker.
 
         Args:
-            ticker: ETF ticker symbol
+            ticker: ticker symbol
 
         Returns:
             Latest date (YYYY-MM-DD) or None if no data
@@ -624,7 +624,7 @@ class ETFDatabase:
         Get historical price data for a ticker (last N days).
 
         Args:
-            ticker: ETF ticker symbol
+            ticker: ticker symbol
             days: Number of days to fetch
 
         Returns:
@@ -702,7 +702,7 @@ class ETFDatabase:
         Get oldest date for a ticker in database.
 
         Args:
-            ticker: ETF ticker symbol
+            ticker: ticker symbol
 
         Returns:
             Oldest date (YYYY-MM-DD) or None if no data
@@ -940,3 +940,7 @@ class ETFDatabase:
     def __exit__(self, exc_type, _exc_val, _exc_tb):
         """Context manager exit."""
         self.close()
+
+
+# Preserve imports from existing client scripts.
+ETFDatabase = MarketDatabase

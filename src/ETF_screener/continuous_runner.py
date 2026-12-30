@@ -25,7 +25,7 @@ import uuid
 import pandas as pd
 
 from ETF_screener.config_loader import get_paths
-from ETF_screener.database import ETFDatabase
+from ETF_screener.database import MarketDatabase
 from ETF_screener.dslx import DSLXProgramInterpreter, DSLXError
 from ETF_screener.kronos_candidates import _eligible_catalogue_entry
 from ETF_screener.kronos_history import lock_kronos_file
@@ -795,7 +795,7 @@ class ContinuousRunner:
         tickers = [
             ticker for ticker in catalogue_tickers if ticker not in blacklist
         ]
-        with ETFDatabase(db_path=get_paths()["data"]["etf_db"]) as database:
+        with MarketDatabase(db_path=get_paths()["data"]["etf_db"]) as database:
             required_market_date = market_date
             if required_market_date is None:
                 latest_by_ticker = database.get_ticker_latest_dates()
@@ -1122,7 +1122,7 @@ class LiveStrategyScan:
 class LiveProspectScan:
     """Screen the configured strategies using one read of each saved price history."""
 
-    def __init__(self, data: Path, universe: str, session: date, database: ETFDatabase):
+    def __init__(self, data: Path, universe: str, session: date, database: MarketDatabase):
         self.market_date = session.isoformat()
         self.database = database
         jobs = [job for job in load_runner_config().jobs if job.scan_scope == universe]

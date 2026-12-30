@@ -20,7 +20,7 @@ import pandas as pd
 from tqdm import tqdm
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from ETF_screener.config_loader import get_paths
-from ETF_screener.database import ETFDatabase
+from ETF_screener.database import MarketDatabase
 from ETF_screener.indicators import add_indicators
 from ETF_screener.market_data_provider import create_market_data_provider
 
@@ -31,7 +31,7 @@ class Snippet:
     By default, automatically fetches data from yfinance on cache miss,
     stores it in the database, and returns it with indicators calculated.
 
-    This enables lazy-loading - no need to run 'etfs refresh' beforehand.
+    This enables lazy-loading - no need to run 'stock-screener refresh' beforehand.
     Just query what you need and it will be fetched if missing.
 
     Set auto_fetch=False to use only cached database data.
@@ -46,7 +46,7 @@ class Snippet:
         """
         if db_path is None:
             db_path = get_paths()["data"]["etf_db"]
-        self.db = ETFDatabase(db_path=db_path)
+        self.db = MarketDatabase(db_path=db_path)
         self.auto_fetch = auto_fetch
         self.fetcher = create_market_data_provider() if auto_fetch else None
 
@@ -67,7 +67,7 @@ class Snippet:
         automatically fetches from yfinance and caches it.
 
         Args:
-            ticker: ETF ticker symbol
+            ticker: ticker symbol
             days: Number of days to fetch
 
         Returns:
@@ -151,9 +151,9 @@ class Snippet:
         def _worker(ticker_symbol):
             try:
                 # We use a fresh database connection per thread to avoid SQLite locking/threading issues
-                from ETF_screener.database import ETFDatabase
+                from ETF_screener.database import MarketDatabase
 
-                thread_db = ETFDatabase(db_path=self.db.db_path)
+                thread_db = MarketDatabase(db_path=self.db.db_path)
 
                 # Fetch data manually for the thread
                 df = thread_db.get_ticker_data(ticker_symbol, days=days)

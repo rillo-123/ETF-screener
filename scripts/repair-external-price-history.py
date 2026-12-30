@@ -9,7 +9,7 @@ from pathlib import Path
 import pandas as pd
 
 from ETF_screener.config_loader import get_paths
-from ETF_screener.database import ETFDatabase
+from ETF_screener.database import MarketDatabase
 from ETF_screener.indicators import add_indicators
 from ETF_screener.market_data_service import MarketDataRefresher
 from ETF_screener.storage import ParquetStorage
@@ -33,7 +33,7 @@ def reconcile(*, apply: bool = False, symbol: str | None = None) -> dict[str, in
     storage = ParquetStorage()
     counts = {"checked": 0, "behind": 0, "repaired": 0}
 
-    with ETFDatabase(db_path=str(db_path)) as db:
+    with MarketDatabase(db_path=str(db_path)) as db:
         latest = db.get_ticker_latest_dates()
         for symbol in sorted(symbols & latest.keys()):
             counts["checked"] += 1

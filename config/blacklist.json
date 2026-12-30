@@ -734,6 +734,13 @@
     "reason": "No data found for symbol: BCFG.DE",
     "status": "invalid"
   },
+  "BCGWW": {
+    "first_missing": "2026-12-03",
+    "missing_days": 14,
+    "promoted_on": "2026-12-17",
+    "reason": "No data found for symbol: BCGWW",
+    "status": "invalid"
+  },
   "BEAMMW B.ST": {
     "first_missing": "2026-08-31",
     "missing_days": 14,
@@ -3637,6 +3644,13 @@
     "missing_days": 14,
     "promoted_on": "2026-09-14",
     "reason": "No data found for symbol: RM3H.DE",
+    "status": "invalid"
+  },
+  "ROKU": {
+    "first_missing": "2026-12-04",
+    "missing_days": 14,
+    "promoted_on": "2026-12-18",
+    "reason": "No data found for symbol: ROKU",
     "status": "invalid"
   },
   "SALT B.ST": {

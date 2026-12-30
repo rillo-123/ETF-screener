@@ -1,7 +1,7 @@
 <#
 workflow_milestone.ps1
 
-Milestone maintenance workflow for the ETF Screener repo.
+Milestone maintenance workflow for the Stock Screener repo.
 
 What it does:
   1. Updates the plan docs and progress.md.
@@ -46,7 +46,7 @@ if ($Help) {
     Write-Host @"
 workflow_milestone.ps1
 
-Milestone maintenance workflow for the ETF Screener repo.
+Milestone maintenance workflow for the Stock Screener repo.
 
 Usage:
   .\scripts\workflow_milestone.ps1
@@ -223,7 +223,7 @@ function Get-CurrentBranch {
 
 try {
     Write-Host "`n" + ("=" * 60) -ForegroundColor Cyan
-    Write-Host "ETF SCREENER - MILESTONE WORKFLOW" -ForegroundColor Cyan
+    Write-Host "Stock Screener - MILESTONE WORKFLOW" -ForegroundColor Cyan
     Write-Host ("=" * 60) -ForegroundColor Cyan
 
     if ($SkipTests) {

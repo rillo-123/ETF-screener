@@ -1,6 +1,6 @@
 # ETF-screener
 
-Technical analysis tool for identifying swing trading opportunities in large XETRA ETFs using Finnhub API.
+Technical analysis and swing-trade screening for Nasdaq, Stockholm, and Xetra listings.
 
 For a machine-readable map of important files, see `repo_index.json`. Its paths
 are relative to the repository root.
@@ -17,7 +17,7 @@ For ongoing work, use `tasks.md` for objectives and completion checks and
   - Automated buy/sell signals
 - 💾 **Parquet Storage** - Efficient data persistence with Apache Arrow
 - 📉 **Visualization** - Professional charts with matplotlib
-- 🔍 **Swing Trading Focus** - Designed for analyzing large-cap ETFs
+- 🔍 **Swing Trading Focus** - Screen by liquidity, trend, and strategy signals
 - ⚡ **CLI Interface** - Simple command-line tools for data fetching and analysis
 
 ## External storage
@@ -208,7 +208,7 @@ specific vendor.
 Select Finnhub for a PowerShell session with:
 
 ```powershell
-$env:ETF_SCREENER_MARKET_DATA_PROVIDER = "finnhub"
+$env:STOCK_SCREENER_MARKET_DATA_PROVIDER = "finnhub"
 $env:FINNHUB_API_KEY = "your_api_key_here"
 ./run.ps1
 ```
@@ -216,7 +216,7 @@ $env:FINNHUB_API_KEY = "your_api_key_here"
 Return to Yahoo with:
 
 ```powershell
-$env:ETF_SCREENER_MARKET_DATA_PROVIDER = "yahoo"
+$env:STOCK_SCREENER_MARKET_DATA_PROVIDER = "yahoo"
 ```
 
 The Finnhub adapter sends the key in the `X-Finnhub-Token` header, supports
@@ -229,9 +229,9 @@ error from that endpoint.
 Optional pacing overrides:
 
 ```powershell
-$env:ETF_SCREENER_YAHOO_REQUEST_INTERVAL = "1.0"
-$env:ETF_SCREENER_FINNHUB_REQUEST_INTERVAL = "1.0"
-$env:ETF_SCREENER_FINNHUB_RATE_BACKOFF = "60"
+$env:STOCK_SCREENER_YAHOO_REQUEST_INTERVAL = "1.0"
+$env:STOCK_SCREENER_FINNHUB_REQUEST_INTERVAL = "1.0"
+$env:STOCK_SCREENER_FINNHUB_RATE_BACKOFF = "60"
 ```
 
 New providers implement `MarketDataProvider` in
@@ -245,31 +245,31 @@ provider-specific branches.
 2. Get your free API key
 3. Set environment variables:
    ```powershell
-   $env:ETF_SCREENER_MARKET_DATA_PROVIDER = "finnhub"
+   $env:STOCK_SCREENER_MARKET_DATA_PROVIDER = "finnhub"
    $env:FINNHUB_API_KEY = "your_api_key_here"
    ```
 
-### Fetch and Analyze ETF Data
+### Fetch and Analyze Market Data
 
 ```powershell
 # Fetch data for single ETF (1 year history)
-ETF_screener fetch EXS1 --days 365
+stock-screener fetch EXS1 --days 365
 
 # Fetch multiple ETFs
-ETF_screener fetch EXS1 EUNG EONS
+stock-screener fetch EXS1 EUNG EONS
 
 # Specify custom data and plot directories
-ETF_screener fetch EXS1 EUNG --data-dir "./etf_data" --plot-dir "./etf_charts"
+stock-screener fetch EXS1 EUNG --data-dir "./etf_data" --plot-dir "./etf_charts"
 
 # Use different data source (default: yfinance)
-ETF_screener fetch EXS1.DE --source yfinance
+stock-screener fetch EXS1.DE --source yfinance
 ```
 
-### List Saved ETFs
+### List Saved Tickers
 
 ```powershell
-ETF_screener list
-ETF_screener list --data-dir custom_data_dir
+stock-screener list
+stock-screener list --data-dir custom_data_dir
 ```
 
 ## CLI Usage Guide
@@ -280,56 +280,56 @@ Discover and validate ETF tickers:
 
 ```powershell
 # Discover a few specific tickers
-etfs discover EXS1.DE EUNG.DE XESC.DE
+stock-screener discover EXS1.DE EUNG.DE XESC.DE
 
 # Discover ALL XETRA ETFs from justETFs (slow but comprehensive ~5-10 min)
-etfs discover-all --workers 5
+stock-screener discover-all --workers 5
 
 # Extract ETFs from Deutsche Börse CSV (from reference/ directory)
-etfs extract
+stock-screener extract
 
 # Custom output locations (stored in config/ by default)
-etfs discover-all --etfs-file config/etfs.json --blacklist-file config/blacklist.json
+stock-screener discover-all --etfs-file config/etfs.json --blacklist-file config/blacklist.json
 ```
 
 ### Screener Commands
 
-Screen ETFs by volume and technical criteria:
+Screen tickers by volume and technical criteria:
 
 ```powershell
-# Screen all ETFs in database with default settings (10M min volume, last 10 days)
-etfs screener
+# Screen all tickers in the database with default settings (10M min volume, last 10 days)
+stock-screener screener
 
 # Screen for specific technical setups
-etfs screener --supt green                 # Only GREEN Supertrend (price > supertrend)
-etfs screener --supt red                   # Only RED Supertrend (price < supertrend)
-etfs screener --supt red --red-streak 10   # Reversal scanner (10+ consecutive RED days)
-etfs screener --swing                      # Pullback scanner (price dipped to EMA50 in uptrend)
+stock-screener screener --supt green                 # Only GREEN Supertrend (price > supertrend)
+stock-screener screener --supt red                   # Only RED Supertrend (price < supertrend)
+stock-screener screener --supt red --red-streak 10   # Reversal scanner (10+ consecutive RED days)
+stock-screener screener --swing                      # Pullback scanner (price dipped to EMA50 in uptrend)
 
 # Use conditional volume filters (supports K/M notation)
-etfs screener --volume-gte 500k            # Volume greater than or equal to 500,000
-etfs screener --volume-lt 1M               # Volume less than 1 million
-etfs screener --close-gt 100               # Price greater than 100
+stock-screener screener --volume-gte 500k            # Volume greater than or equal to 500,000
+stock-screener screener --volume-lt 1M               # Volume less than 1 million
+stock-screener screener --close-gt 100               # Price greater than 100
 
 # Screen specific ETFs with custom volume threshold
-etfs screener EXS1.DE EUNG.DE XESC.DE --aVol 50k --days 20
+stock-screener screener EXS1.DE EUNG.DE XESC.DE --aVol 50k --days 20
 
 # Use human-friendly volume notation everywhere
-etfs screener --aVol 100K --days 20      # 100 thousand shares
-etfs screener --aVol 1.5M --days 20      # 1.5 million shares
-etfs screener --aVol 50000 --days 20     # Raw number
+stock-screener screener --aVol 100K --days 20      # 100 thousand shares
+stock-screener screener --aVol 1.5M --days 20      # 1.5 million shares
+stock-screener screener --aVol 50000 --days 20     # Raw number
 
-# Get top 20 ETFs instead of default 10
-etfs screener --nofEtfs 20 --aVol 100K
+# Get top 20 tickers instead of default 10
+stock-screener screener --nofEtfs 20 --aVol 100K
 
 # Output in different formats
-etfs screener --format default             # Full view: volume, prices, EMA50, supertrend
-etfs screener --format compact             # Minimal view: ticker, volume only
-etfs screener --format detailed            # Extended view: min volume + all indicators
-etfs screener --format swing               # Special view for pullback setups
+stock-screener screener --format default             # Full view: volume, prices, EMA50, supertrend
+stock-screener screener --format compact             # Minimal view: ticker, volume only
+stock-screener screener --format detailed            # Extended view: min volume + all indicators
+stock-screener screener --format swing               # Special view for pullback setups
 
 # Keep only recent data (prune older records)
-etfs screener --aVol 50K --keep-days 90   # Prune data older than 90 days
+stock-screener screener --aVol 50K --keep-days 90   # Prune data older than 90 days
 ```
 
 ### Output Formats
@@ -360,10 +360,10 @@ Shows all fields including min volume and all technical indicators
 The `--aVol` parameter supports friendly notation:
 
 ```powershell
-etfs screener --aVol 100       # 100 shares
-etfs screener --aVol 100K      # 100,000 shares
-etfs screener --aVol 1M        # 1,000,000 shares
-etfs screener --aVol 1.5M      # 1,500,000 shares
+stock-screener screener --aVol 100       # 100 shares
+stock-screener screener --aVol 100K      # 100,000 shares
+stock-screener screener --aVol 1M        # 1,000,000 shares
+stock-screener screener --aVol 1.5M      # 1,500,000 shares
 ```
 
 ### Configuration
@@ -388,22 +388,22 @@ Modify defaults without touching Python code!
 
 **Quick volume screening (5-10 seconds):**
 ```powershell
-etfs screener --aVol 50K --days 10 --format compact
+stock-screener screener --aVol 50K --days 10 --format compact
 ```
 
 **Deep analysis with technical indicators:**
 ```powershell
-etfs screener EXS1.DE EUNG.DE --aVol 30K --days 30 --format default
+stock-screener screener EXS1.DE EUNG.DE --aVol 30K --days 30 --format default
 ```
 
-**Find high-liquidity ETFs:**
+**Find high-liquidity tickers:**
 ```powershell
-etfs screener --aVol 500K --nofEtfs 20 --format compact
+stock-screener screener --aVol 500K --nofEtfs 20 --format compact
 ```
 
 **Maintenance - clean old data:**
 ```powershell
-etfs screener --keep-days 180  # Prune records older than 6 months
+stock-screener screener --keep-days 180  # Prune records older than 6 months
 ```
 
 ### Database Refresh & Management
@@ -411,7 +411,7 @@ etfs screener --keep-days 180  # Prune records older than 6 months
 The `refresh` command incrementally fills/extends your SQLite database from the CSV file.
 
 **Implicit vs Explicit Refresh:**
-- **Explicit:** Use `etfs refresh --depth 365` for batch operations and bulk data loading
+- **Explicit:** Use `stock-screener refresh --depth 365` for batch operations and bulk data loading
 - **Implicit:** Snippets automatically fetch missing data on-demand (lazy-loading)
 
 Choose based on your workflow:
@@ -420,6 +420,116 @@ Choose based on your workflow:
 - Use snippets for exploratory analysis without setup overhead
 
 ### Automated Refresh
+
+#### DSLX compression breakout backtest
+
+Run the saved compression breakout and its parameter variants against local
+Parquet history.
+
+```bash
+.venv/bin/python scripts/dslx_compression_backtest.py \
+  --settings config/backtests/dslx-compression-breakout.json \
+  --output data/exports/backtests/optimization/compression-breakout
+```
+
+In the settings JSON, `variants` maps each name to the thresholds it changes.
+The runner adds the saved DSLX baseline and accepts `atr_min_pct`,
+`volume_multiple`, `rsi_floor`, `ema_slope_floor`, and `scan_sessions`.
+Use an empty `variants` object for the baseline alone. Set `--prices` to use
+a different Parquet directory.
+Use `config/backtests/dslx-compression-nasdaq.json` as the settings file
+to screen the full Nasdaq equity catalogue. Its manifest records excluded
+tickers with missing Parquet files or insufficient historical coverage.
+This preset uses 69 prior sessions, the amount needed for the saved rule's
+EMA-50 slope over 20 sessions. Settings can raise `warmup_sessions` for a
+study that requires longer histories.
+To test a different portfolio exit with the same prices and entry signals,
+pass the original run folder to `--signal-study`. The
+`config/backtests/dslx-compression-nasdaq-profit-trail.json` preset retains
+75% of peak net profit after a +2% net close, with the original 5% initial
+stop before activation.
+
+Prior-session DSLX signals determine which stocks can be bought at actual
+Monday opens. The portfolio settings govern sizing, exits, and fees. The
+runner selects the highest-return variant in the first window, `tuning`,
+then reports later windows separately. The output includes the frozen
+inputs, `selected.dslx`, `comparison.csv`, and trades and equity by window
+and variant. Use a new output directory for each run.
+
+#### Nasdaq Kronos reinvestment backtest
+
+From the Ubuntu checkout, start a background run and follow its progress.
+Choose a new output directory for each distinct study. Portfolio defaults
+are in `config/kronos-reinvest-backtest.json`. Use `--settings PATH` for a
+different JSON file. Command-line flags take precedence.
+
+```bash
+.venv/bin/python -u scripts/kronos_reinvest_backtest.py --background \
+  --start 2026-01-01 --end 2026-12-31 --output data/kronos/reinvest-backtests/2026
+tail -f data/kronos/reinvest-backtests/2026/run.log
+```
+
+The defaults start with $100,000 and allow up to 10 distinct stocks.
+On each eligible Monday, the backtest splits available cash evenly across
+as many highest-ranked unheld tickers with a positive raw Kronos score as
+the cash balance and open slots allow. Each purchase must be at least
+$5,000 and is capped at $15,000, including entry fees. Unused cash and
+stop proceeds carry forward to the next scheduled entry. The cap applies
+at purchase. Holdings can grow above it as prices rise.
+
+The screener and Kronos use prices known at the previous close. The
+default exits are the 5% net stop, the trailing stop, and end-of-run
+liquidation. The 15% forecast target remains in the scoring model.
+The `trailing_drawdown_pct` setting adds a 10% trailing stop once a position
+closes in net profit. The stop uses the highest profitable closing price
+since entry and takes effect the next session. The initial stop still sets
+the minimum exit threshold. Set `--trailing-drawdown-pct 0` to run the original
+fixed-stop strategy, including when resuming older checkpoints.
+To reproduce the separate 2025 weekly rotation trial, use
+`--settings config/backtests/2025-rotation/weekly-rotation.json`. Its first purchase
+splits all cash across up to ten positive-profit candidates. On later Mondays,
+the backtest can replace the weakest holding by net return since purchase
+if both positions have a current score and the new candidate scores higher.
+The replacement uses the sale proceeds. Stop and trailing-stop rules stay active.
+Gap exits use the open. If both thresholds are touched intraday, the stop
+wins. The default `trade_schedule` is `monday`. Buys, price-triggered
+exits and time exits execute only on open Mondays. A weekday price breach
+that reverses before Monday does not fill. The equity curve and trailing
+peak still use each trading day's close. Monday holidays are skipped.
+The last eligible Monday is for liquidation only. Any subsequent sessions
+show the cash balance. Use `--trade-schedule daily` to trade on every open
+session. The summary flags any liquidation using a stale price.
+
+Use `--capital`, `--max-positions`, `--min-position-size`, `--position-size`,
+`--target-pct`, or `--stop-pct` to change portfolio settings. Use
+`--take-profit` or `--holding-days` to enable those exits. Screener filters and the
+Kronos path count, candidate count and forecast horizon default to
+`config/kronos-scan.json`. Override the latter three via `paths`,
+`max_candidates` or `forecast_sessions` in the backtest JSON, or their
+corresponding command-line flags. A holding limit and the Kronos
+forecast horizon in trading sessions are separate parameters.
+Run `--help` for the other options. On Windows use
+`python scripts/kronos_reinvest_backtest.py` from the project virtual
+environment with the same arguments.
+
+The output contains the frozen price inputs, per-date rankings, a session
+checkpoint, `trades.csv`, `equity.csv`, and `summary.json`. The live
+`holdings.csv` adds a column after a buy or the session's sales. Dates
+without a change have no column. The sales column lists any remaining
+holdings first, then the removed tickers with an exit code. The codes are
+`T` for the target, `SL` for stop loss, `TS` for trailing stop, `TIME` for
+the holding limit, `END` for final liquidation, and `END*` for final
+liquidation using the last available mark. Each column includes the
+day's closing portfolio value in dollars.
+The live `equity.csv` starts with the opening cash balance and records cash
+plus market value at every session close, including sessions with no trades.
+When using `--holdings-csv`, the daily values are also exported alongside it
+with an `-equity.csv` suffix. The trade log records all exits. Rerun an
+interrupted job with the same arguments and output folder to resume.
+A snapshot that ends before the requested date produces partial-period
+results. Choose a new output directory once later prices are available.
+The current Nasdaq catalogue can introduce survivorship bias in historical
+results.
 
 #### Unattended Kronos scan after Nasdaq
 
@@ -551,13 +661,13 @@ forms before writing.
 
 ```powershell
 # Validate without refreshing or screening
-etfs-continuous --config config/continuous_runner.json --validate-config
+stock-screener-continuous --config config/continuous_runner.json --validate-config
 
 # Run one complete cycle
-etfs-continuous --config config/continuous_runner.json --once
+stock-screener-continuous --config config/continuous_runner.json --once
 
 # Keep running until stopped
-etfs-continuous --config config/continuous_runner.json --continuous
+stock-screener-continuous --config config/continuous_runner.json --continuous
 ```
 
 The dashboard's **Load Precomputed Matches** button reads this CSV without
@@ -606,7 +716,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-logon-databa
 This runs an incremental yfinance refresh with two workers and writes progress
 to `logs\logon-database-refresh.log`. It skips a second launch while one is
 already running. Run `scripts\logon-database-refresh.bat` to start the same
-refresh manually. To disable the logon job, remove `ETF Screener Database
+refresh manually. To disable the logon job, remove `Stock Screener Database
 Refresh.lnk` from your Windows Startup folder.
 
 To also check for new daily data while the signed-in computer is idle, install
@@ -622,7 +732,7 @@ record of which market sessions they have checked. They estimate availability
 using weekday closing times plus a 45-minute buffer in each market's time zone.
 Exchange holidays and provider delays can differ from that estimate. The latest
 idle run that did work is written to `logs\idle-database-refresh.log`. To
-disable idle checks, disable **ETF Screener Idle Database Refresh** in Task Scheduler.
+disable idle checks, disable **Stock Screener Idle Database Refresh** in Task Scheduler.
 
 For evening weekday use, install the overnight profile. It refreshes at 23:00
 local time on weekdays, after Nasdaq has reached its estimated data-ready time,
@@ -637,7 +747,7 @@ configured DSLX screen once and publishes its current matches:
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-evening-refresh-profile.ps1
 ```
 
-If the older **ETF Screener Auto-Refresh** task was installed with administrator
+If the older **Stock Screener Auto-Refresh** task was installed with administrator
 rights, run this command in an Administrator PowerShell window so it can be
 disabled and stopped.
 
@@ -659,7 +769,7 @@ market session. Explicit no-data errors are deferred to the next session too.
 A missing current-session candle alone does not promote the ticker to the
 blacklist; repeated explicit no-data errors retain the existing 14-day rule.
 
-To install just the **ETF Screener Evening Database Refresh** task, use:
+To install just the **Stock Screener Evening Database Refresh** task, use:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-idle-database-refresh.ps1 -Wake
@@ -692,35 +802,35 @@ to stay awake until it exits.
 
 ```powershell
 # Standard refresh - maintains 1 year of data (only fills gaps before oldest)
-etfs refresh --depth 365
+stock-screener refresh --depth 365
 
 # Light refresh - maintains last 90 days
-etfs refresh --depth 90
+stock-screener refresh --depth 90
 
 # Deep history - maintains 2 years of data
-etfs refresh --depth 730
+stock-screener refresh --depth 730
 
 # Re-validate blacklisted tickers (e.g., if some were delisted but now active)
-etfs refresh --depth 365 --include-blacklist
+stock-screener refresh --depth 365 --include-blacklist
 
 # Force full re-fetch of everything (slow, useful for maintenance)
-etfs refresh --depth 365 --force
+stock-screener refresh --depth 365 --force
 
 # From custom CSV location
-etfs refresh --depth 365 --csv-file path/to/your/etfs.csv
+stock-screener refresh --depth 365 --csv-file path/to/your/etfs.csv
 
 # Using specific validated ETF list
-etfs refresh --depth 365 --etfs-file data/my_etfs.json
+stock-screener refresh --depth 365 --etfs-file data/my_etfs.json
 ```
 
 **Example workflow (incremental daily updates):**
 ```powershell
 # Day 1: Initial load - fetch data from 365 days ago to today
-etfs refresh --depth 365
+stock-screener refresh --depth 365
 # Result: Tickers fetched with data spanning 365 days
 
 # Day 2: Quick update (only adds 1 new day of data)
-etfs refresh --depth 365
+stock-screener refresh --depth 365
 # Result: For each ticker, checks if it has 365 days. If oldest is >365 days ago, extends back.
 # ✓ New: 2000
 # ↻ Extended: 0
@@ -729,7 +839,7 @@ etfs refresh --depth 365
 # 📊 Total: 2105/2105
 
 # Day 3+: Regular updates (most tickers already at full depth)
-etfs refresh --depth 365
+stock-screener refresh --depth 365
 # Result: Only tickers that don't span full 365 days are updated
 # ✓ New: 0
 # ↻ Extended: 0
@@ -742,53 +852,53 @@ etfs refresh --depth 365
 
 **Find swing-ready setups (price near EMA50 in uptrend):**
 ```powershell
-etfs screener --swing --aVol 100K --days 30
+stock-screener screener --swing --aVol 100K --days 30
 
 # With tighter pullback requirement (2% from high)
-etfs screener --swing --swing-pull 2.0 --aVol 100K
+stock-screener screener --swing --swing-pull 2.0 --aVol 100K
 
 # Looser pullback (5% from high)
-etfs screener --swing --swing-pull 5.0 --aVol 100K
+stock-screener screener --swing --swing-pull 5.0 --aVol 100K
 ```
 
 **Filter by Supertrend color:**
 ```powershell
 # Only GREEN Supertrend (price > supertrend = uptrend)
-etfs screener --supt green --days 20 --aVol 50K
+stock-screener screener --supt green --days 20 --aVol 50K
 
 # Only RED Supertrend (price < supertrend = downtrend)
-etfs screener --supt red --days 20 --aVol 50K
+stock-screener screener --supt red --days 20 --aVol 50K
 
 # RED Supertrend with minimum reversal signal (10+ RED days)
-etfs screener --supt red --red-streak 10 --days 20 --aVol 50K
+stock-screener screener --supt red --red-streak 10 --days 20 --aVol 50K
 ```
 
 **Weekly Supertrend analysis (longer-term trend):**
 ```powershell
-etfs screener --supt green --timeframe 1W --days 30
+stock-screener screener --supt green --timeframe 1W --days 30
 
 # Adjust sensitivity with st-multiplier (default 3.0)
-etfs screener --supt green --timeframe 1W --st-multiplier 2.5 --days 30
+stock-screener screener --supt green --timeframe 1W --st-multiplier 2.5 --days 30
 ```
 
 **Conditional filtering:**
 ```powershell
 # Price greater than 100
-etfs screener --close-gt 100 --aVol 50K
+stock-screener screener --close-gt 100 --aVol 50K
 
 # EMA value less than 50
-etfs screener --ema-lt 50 --aVol 50K
+stock-screener screener --ema-lt 50 --aVol 50K
 
 # Volume greater than 500K shares
-etfs screener --volume-gte 500000 --days 10
+stock-screener screener --volume-gte 500000 --days 10
 
 # Multiple conditions (AND logic)
-etfs screener --close-gte 50 --close-lte 150 --ema-gt 40 --aVol 100K
+stock-screener screener --close-gte 50 --close-lte 150 --ema-gt 40 --aVol 100K
 ```
 
 **Detailed swing analysis:**
 ```powershell
-etfs screener --swing --swing-pull 2.0 --format detailed --aVol 100K --st-multiplier 3.0
+stock-screener screener --swing --swing-pull 2.0 --format detailed --aVol 100K --st-multiplier 3.0
 ```
 
 ### Discovery & Validation Workflows
@@ -796,18 +906,18 @@ etfs screener --swing --swing-pull 2.0 --format detailed --aVol 100K --st-multip
 **Initial setup - discover and validate all XETRA ETFs:**
 ```powershell
 # Extract from Deutsche Börse CSV
-etfs extract
+stock-screener extract
 
 # Or discover from complete list (slower, ~5-10 minutes)
-etfs discover-all --workers 10
+stock-screener discover-all --workers 10
 
 # Custom ETF validation
-etfs discover EXS1.DE EUNG.DE EONS.DE --etfs-file data/my_etfs.json
+stock-screener discover EXS1.DE EUNG.DE EONS.DE --etfs-file data/my_etfs.json
 ```
 
 **Update discovery to new output location:**
 ```powershell
-etfs discover-all --etfs-file data/new_etfs.json --blacklist-file data/new_blacklist.json --workers 5
+stock-screener discover-all --etfs-file data/new_etfs.json --blacklist-file data/new_blacklist.json --workers 5
 ```
 
 ### End-to-End Workflows
@@ -815,58 +925,58 @@ etfs discover-all --etfs-file data/new_etfs.json --blacklist-file data/new_black
 **Complete fresh start:**
 ```powershell
 # 1. Extract and validate all ETFs from CSV
-etfs extract
+stock-screener extract
 
 # 2. Refresh database with 1 year of history
-etfs refresh --depth 365
+stock-screener refresh --depth 365
 
 # 3. Screen for high-volume ETFs
-etfs screener --aVol 100K --days 20 --format compact
+stock-screener screener --aVol 100K --days 20 --format compact
 
 # 4. Analyze swing setups with detailed output
-etfs screener --swing --aVol 50K --format detailed
+stock-screener screener --swing --aVol 50K --format detailed
 ```
 
 **Daily trading preparation:**
 ```powershell
 # 1. Quick refresh (last 30 days only - fast)
-etfs refresh --depth 30
+stock-screener refresh --depth 30
 
 # 2. Find current swing opportunities
-etfs screener --swing --aVol 50K --swing-pull 2.0 --days 20
+stock-screener screener --swing --aVol 50K --swing-pull 2.0 --days 20
 
 # 3. Check uptrend confirmation (GREEN Supertrend)
-etfs screener --supt green --aVol 50K --format detailed
+stock-screener screener --supt green --aVol 50K --format detailed
 
 # 4. Weekly perspective
-etfs screener --supt green --timeframe 1W --aVol 50K
+stock-screener screener --supt green --timeframe 1W --aVol 50K
 ```
 
 **Weekly analysis (find strong trends):**
 ```powershell
 # 1. Full data refresh
-etfs refresh --depth 365
+stock-screener refresh --depth 365
 
 # 2. Screen high-liquidity ETFs
-etfs screener --aVol 500K --format compact --days 20
+stock-screener screener --aVol 500K --format compact --days 20
 
 # 3. Find GREEN weekly trends
-etfs screener --supt green --timeframe 1W --aVol 100K --format detailed
+stock-screener screener --supt green --timeframe 1W --aVol 100K --format detailed
 
 # 4. Identify reversal candidates (RED 10+ days)
-etfs screener --supt red --red-streak 10 --aVol 50K --format default
+stock-screener screener --supt red --red-streak 10 --aVol 50K --format default
 ```
 
 **Maintenance - prune old data and refresh:**
 ```powershell
 # Keep only last 6 months
-etfs screener --keep-days 180
+stock-screener screener --keep-days 180
 
 # Refresh with current data
-etfs refresh --depth 180
+stock-screener refresh --depth 180
 
 # Screen with pruned data
-etfs screener --aVol 50K --format compact
+stock-screener screener --aVol 50K --format compact
 ```
 
 ### Performance Tips
@@ -874,24 +984,24 @@ etfs screener --aVol 50K --format compact
 **Fast screening (existing data only):**
 ```powershell
 # Use pre-cached data, no fetching
-etfs screener --aVol 50K --days 10 --format compact
+stock-screener screener --aVol 50K --days 10 --format compact
 # Takes <5 seconds
 ```
 
 **Faster refresh (shallow history):**
 ```powershell
 # Fetch only 30 days instead of 365
-etfs refresh --depth 30
+stock-screener refresh --depth 30
 # Takes ~2-3 minutes for 2000+ ETFs
 ```
 
 **Parallel worker optimization:**
 ```powershell
 # More workers = faster but higher API load
-etfs discover-all --workers 10  # Fast but aggressive
+stock-screener discover-all --workers 10  # Fast but aggressive
 
 # Conservative, lower load
-etfs discover-all --workers 3   # Slower but gentler
+stock-screener discover-all --workers 3   # Slower but gentler
 ```
 
 
@@ -908,7 +1018,7 @@ data/
 │   └── custom_script_results.csv
 ├── movie_scans/               # Movie scan result CSVs (movie_scan_*.csv)
 ├── test_results/              # Test result TXT files (test_results_*.txt)
-├── etf_db/                    # ETF database files (etfs.db, etf_data.db, etf_database.db, etf_database.sqlite)
+├── market-data/               # Local market database and annual SQLite snapshots
 ├── parquet/                   # All .parquet data files
 ├── cache/                     # Cached/intermediate files
 ├── vulture_report.txt         # Lint/report output
@@ -945,7 +1055,7 @@ Quick analysis scripts for ad-hoc database exploration without needing CLI comma
 
 These are standalone Python scripts you can run directly or use as templates for your own analysis.
 
-**Key feature:** Snippets automatically fetch missing data from yfinance on-demand, calculate indicators, and cache it. No need to run `etfs refresh` first!
+**Key feature:** Snippets automatically fetch missing data from yfinance on-demand, calculate indicators, and cache it. No need to run `stock-screener refresh` first!
 
 ### Quick Start
 
@@ -1030,14 +1140,14 @@ See [snippets/README.md](snippets/README.md) for full API and pattern examples.
 
 ## Python API Reference
 
-### ETFScreener (Volume Screening)
+### StockScreener (Volume Screening)
 
 ```python
-from ETF_screener import ETFScreener, ETFDatabase
+from ETF_screener import StockScreener, MarketDatabase
 
 # Initialize database and screener
-db = ETFDatabase(db_path="data/etfs.db")
-screener = ETFScreener(db=db)
+db = MarketDatabase()
+screener = StockScreener(db=db)
 
 # Screen by volume
 results = screener.screen_by_volume(
@@ -1050,16 +1160,14 @@ results = screener.screen_by_volume(
 screener.print_results(results, format_name="default")
 ```
 
-### ETFDatabase (SQLite)
+### MarketDatabase (SQLite)
 
 ```python
-db = ETFDatabase(db_path="data/etfs.db")
-
-from ETF_screener import ETFDatabase
+from ETF_screener import MarketDatabase
 import pandas as pd
 
-# New default location for database:
-db = ETFDatabase(db_path="data/etf_db/etfs.db")
+# Use the configured database:
+db = MarketDatabase()
 
 # Insert DataFrame with price and indicator data
 df = pd.DataFrame({...})

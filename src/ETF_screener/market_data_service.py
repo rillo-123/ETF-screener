@@ -16,14 +16,14 @@ from typing import Any, Optional
 import pandas as pd
 
 from ETF_screener.config_loader import get_paths
-from ETF_screener.database import ETFDatabase
+from ETF_screener.database import MarketDatabase
 from ETF_screener.delisting_tracker import DelistingTracker
 from ETF_screener.indicators import add_indicators
 from ETF_screener.market_data_provider import (
     MarketDataProvider,
     create_market_data_provider,
 )
-from ETF_screener.shortlist_engine import ETFShortlistEngine
+from ETF_screener.shortlist_engine import ShortlistEngine
 from ETF_screener.storage import ParquetStorage
 
 logger = logging.getLogger(__name__)
@@ -109,7 +109,7 @@ def _cached_nasdaq_vitality_tickers(
             NASDAQ_VITALITY_MIN_RECENT_AVG_DOLLAR_VOLUME,
         ]
     )
-    with ETFDatabase(db_path=db_path) as db:
+    with MarketDatabase(db_path=db_path) as db:
         frame = pd.read_sql_query(
             query,
             db._get_connection(),
@@ -151,7 +151,7 @@ def filter_low_vitality_nasdaq_tickers(
 
 
 class MarketDataRefresher:
-    """Track and refresh the underlying ETF market data cache."""
+    """Track and refresh the underlying market data cache."""
 
     INDICATOR_WARMUP_DAYS = 90
     DEFAULT_RETENTION_DAYS = int(
@@ -170,7 +170,7 @@ class MarketDataRefresher:
         provider: str | None = None,
         provider_api_key: str | None = None,
     ):
-        self.db = ETFDatabase(db_path=db_path)
+        self.db = MarketDatabase(db_path=db_path)
         self.etfs_file = Path(etfs_file)
         self.blacklist_file = Path(blacklist_file)
         self.delisting_tracker = DelistingTracker(blacklist_file=self.blacklist_file)
@@ -401,7 +401,7 @@ class MarketDataRefresher:
             else self.storage.load_etf_data(ticker)
         )
         if existing is None or existing.empty:
-            with ETFDatabase(db_path=str(self.db.db_path)) as lookup_db:
+            with MarketDatabase(db_path=str(self.db.db_path)) as lookup_db:
                 existing = lookup_db.get_etf_data(ticker)
         return self._normalize_price_frame(existing)
 
@@ -1010,7 +1010,7 @@ class MarketDataRefresher:
                 label="Market Refresh",
                 active=True,
             )
-            engine = ETFShortlistEngine(
+            engine = ShortlistEngine(
                 db_path=str(self.db.db_path),
                 metadata_path=str(self.etfs_file),
                 storage=self.storage,

@@ -13,7 +13,7 @@ def _keep(*_args):
 from ETF_screener.backtester import ema_supertrend_strategy
 from ETF_screener.config_loader import apply_flag_config, load_command_config
 from ETF_screener.dashboard import app_fast as dashboard_app_fast
-from ETF_screener.database import ETFDatabase
+from ETF_screener.database import MarketDatabase
 from ETF_screener.etf_discovery import ETFDiscovery
 from ETF_screener.logging_setup import isatty
 from ETF_screener.plotter import evaluate_simple_condition
@@ -47,10 +47,10 @@ _keep(
     dashboard_app_fast.screen_basic,
     dashboard_app_fast.browser_log,
     dashboard_app_fast.save_console_logs,
-    ETFDatabase.row_factory,
-    ETFDatabase.insert_etf_data,
-    ETFDatabase.get_latest_swarm_world_updated_at,
-    ETFDatabase.prune_old_data,
+    MarketDatabase.row_factory,
+    MarketDatabase.insert_etf_data,
+    MarketDatabase.get_latest_swarm_world_updated_at,
+    MarketDatabase.prune_old_data,
     ETFDiscovery.get_working_tickers,
     ETFDiscovery.add_to_working,
     ETFDiscovery.fetch_xetra_etfs_from_justetfs,

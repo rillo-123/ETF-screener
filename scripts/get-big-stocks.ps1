@@ -22,7 +22,7 @@ from pathlib import Path
 import pandas as pd
 
 from ETF_screener.config_loader import get_paths
-from ETF_screener.database import ETFDatabase
+from ETF_screener.database import MarketDatabase
 from ETF_screener.yfinance_fetcher import YFinanceFetcher
 
 symbols = sys.argv[1].split(",")
@@ -32,7 +32,7 @@ if csv_path == "-":
     csv_path = ""
 try_live = sys.argv[4] == "1"
 fetcher = YFinanceFetcher() if try_live else None
-database = ETFDatabase(db_path=get_paths()["data"]["etf_db"])
+database = MarketDatabase(db_path=get_paths()["data"]["etf_db"])
 rows = []
 failures = []
 cached = []

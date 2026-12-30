@@ -15,6 +15,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from ETF_screener.environment import get_setting
 from ETF_screener.config_loader import get_paths
 from ETF_screener.market_catalogue import registered_tickers
 from ETF_screener.market_data_service import MarketDataRefresher
@@ -45,7 +46,7 @@ def ready_paths() -> dict:
             verify_external_storage(paths)
             return paths
         except RuntimeError as exc:
-            if "ETF Screener storage is unavailable" not in str(exc):
+            if "Stock Screener storage is unavailable" not in str(exc):
                 raise
             if attempt == len(STORAGE_READY_DELAYS):
                 raise
@@ -115,7 +116,7 @@ def main(*, sleep_prevented: bool | None = None) -> int:
     try:
         db_path = ready_paths()["data"]["etf_db"]
     except RuntimeError as exc:
-        if "ETF Screener storage is unavailable" not in str(exc):
+        if "Stock Screener storage is unavailable" not in str(exc):
             raise
         print(f"External storage preflight failed: {exc}", file=sys.stderr, flush=True)
         return 5
@@ -326,7 +327,7 @@ def main(*, sleep_prevented: bool | None = None) -> int:
         nonlocal successes, no_data_streak
         successes += 1
         no_data_streak = 0
-        if os.getenv("ETF_SCREENER_EMIT_TICKER_EVENTS") == "1":
+        if get_setting("EMIT_TICKER_EVENTS") == "1":
             refreshed_tickers.append(symbol)
         if live_scan is not None:
             try:
@@ -347,7 +348,7 @@ def main(*, sleep_prevented: bool | None = None) -> int:
         message = str(exc)
         if (
             getattr(exc, "winerror", None) == 433
-            or "ETF Screener storage is unavailable" in message
+            or "Stock Screener storage is unavailable" in message
             or "device which does not exist" in message.lower()
         ) and not cancel_event.is_set():
             storage_disconnected = True
@@ -408,7 +409,7 @@ def main(*, sleep_prevented: bool | None = None) -> int:
                 session, market_ready_time, tzinfo=ZoneInfo(market_zone)
             ).astimezone(timezone.utc)
             print(f"Refreshing {source} from yfinance (eligible session: {session})...", flush=True)
-            if os.getenv("ETF_SCREENER_YAHOO_DIAGNOSTICS") == "1":
+            if get_setting("YAHOO_DIAGNOSTICS") == "1":
                 import yfinance as yf
 
                 print(
@@ -417,8 +418,8 @@ def main(*, sleep_prevented: bool | None = None) -> int:
                         "utc": datetime.now(timezone.utc).isoformat(),
                         "source": source, "eligible_session": session.isoformat(),
                         "yfinance_version": yf.__version__,
-                        "request_interval_seconds": os.getenv(
-                            "ETF_SCREENER_YAHOO_REQUEST_INTERVAL", "1.0"
+                        "request_interval_seconds": get_setting(
+                            "YAHOO_REQUEST_INTERVAL", "1.0"
                         ),
                     }),
                     flush=True,
@@ -478,7 +479,7 @@ def main(*, sleep_prevented: bool | None = None) -> int:
                         }),
                         flush=True,
                     )
-            if completed and os.getenv("ETF_SCREENER_QUEUE_SESSION") == "1":
+            if completed and get_setting("QUEUE_SESSION") == "1":
                 from server_kronos_queue import SOURCES as kronos_sources, enqueue_session
 
                 if source in kronos_sources:

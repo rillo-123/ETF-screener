@@ -1,7 +1,7 @@
 <#
 workflow_update_plan_progress.ps1
 
-Plan/progress maintenance workflow for the ETF Screener repo.
+Plan/progress maintenance workflow for the Stock Screener repo.
 
 What it does:
   1. Updates the "Last updated" stamp in root plan.md.
@@ -32,7 +32,7 @@ if ($Help) {
     Write-Host @"
 workflow_update_plan_progress.ps1
 
-Plan/progress maintenance workflow for the ETF Screener repo.
+Plan/progress maintenance workflow for the Stock Screener repo.
 
 Usage:
   .\scripts\workflow_update_plan_progress.ps1 -Summary "Added a new workflow helper."

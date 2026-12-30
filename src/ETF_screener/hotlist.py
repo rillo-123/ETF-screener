@@ -5,8 +5,8 @@ from datetime import datetime
 from pathlib import Path
 
 
-from ETF_screener.database import ETFDatabase
-from ETF_screener.screener import ETFScreener
+from ETF_screener.database import MarketDatabase
+from ETF_screener.screener import StockScreener
 
 
 def generate_hotlist(
@@ -49,8 +49,8 @@ def generate_hotlist(
         print(f"[HOTLIST] Criteria: Green Supertrend + Volume >= {min_avg_volume:,}\n")
 
         # Screen for volume and green supertrend
-        db = ETFDatabase()
-        screener = ETFScreener(db=db)
+        db = MarketDatabase()
+        screener = StockScreener(db=db)
 
         # Get high-volume ETFs
         volume_results = screener.screen_by_volume(

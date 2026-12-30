@@ -1,0 +1,21 @@
+{
+  "start": "2025-01-01",
+  "end": "2025-12-31",
+  "capital": 100000,
+  "max_positions": 10,
+  "min_position_size": 5000,
+  "position_size": 15000,
+  "target_pct": 15,
+  "take_profit": false,
+  "stop_pct": 5,
+  "trailing_drawdown_pct": 10,
+  "holding_days": 0,
+  "holding_unit": "calendar",
+  "trade_schedule": "monday",
+  "fee_bps": 15,
+  "device": "cpu",
+  "cpu_threads": 4,
+  "ranking_settings": "config/backtests/2025-rotation/ranking.json",
+  "prices": "data/kronos/reinvest-backtests/2026-monday-profit-refill-to-12-22/inputs",
+  "output": "data/kronos/reinvest-backtests/2025-no-rotation-split-cash"
+}

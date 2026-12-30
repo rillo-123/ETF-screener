@@ -6,7 +6,7 @@ from pathlib import Path
 import pandas as pd
 
 from ETF_screener.config_loader import get_paths, sqlite_price_database
-from ETF_screener.database import ETFDatabase, list_price_symbols, read_price_frame
+from ETF_screener.database import MarketDatabase, list_price_symbols, read_price_frame
 
 
 class ParquetStorage:
@@ -31,10 +31,10 @@ class ParquetStorage:
 
     def save_etf_data(self, df: pd.DataFrame, symbol: str) -> Path:
         """
-        Save ETF data to parquet file.
+        Save market data to parquet file.
 
         Args:
-            df: DataFrame with ETF data
+            df: DataFrame with market data
             symbol: ETF symbol
 
         Returns:
@@ -43,7 +43,7 @@ class ParquetStorage:
         if self._configured_storage:
             get_paths()  # Recheck the removable drive after startup as well.
         if self._database is not None:
-            with ETFDatabase(str(self._database)) as database:
+            with MarketDatabase(str(self._database)) as database:
                 database.insert_dataframe(df, symbol)
             return self._database
         file_path = self.data_dir / f"{symbol.lower()}_data.parquet"
@@ -57,13 +57,13 @@ class ParquetStorage:
 
     def load_etf_data(self, symbol: str) -> pd.DataFrame:
         """
-        Load ETF data from parquet file.
+        Load market data from parquet file.
 
         Args:
             symbol: ETF symbol
 
         Returns:
-            DataFrame with ETF data or empty DataFrame if file not found
+            DataFrame with market data or empty DataFrame if file not found
         """
         if self._configured_storage:
             get_paths()

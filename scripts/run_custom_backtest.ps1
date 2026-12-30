@@ -84,7 +84,7 @@ $filterMnemonic = if ($Filter) { "filter_$Filter" } else { "all" }
 $timestamp = Get-Date -Format "yyyyMMdd_HHmm"
 $outputFile = "data/backtest_${entryMnemonic}_vs_${exitMnemonic}_${filterMnemonic}_${timestamp}.csv"
 
-Write-Host "--- ETF Screener DSL Backtest ---" -ForegroundColor Cyan
+Write-Host "--- Stock Screener DSL Backtest ---" -ForegroundColor Cyan
 Write-Host "Entry: $Entry"
 Write-Host "Exit:  $Exit"
 Write-Host "Target Output: $outputFile"
@@ -92,7 +92,7 @@ Write-Host "---------------------------------"
 
 # Build the python command
 $env:PYTHONPATH = "src"
-$python = "c:/Users/carlr/OneDrive/Documents/GitHub/ETF-screener/.venv/Scripts/python.exe"
+$python = Join-Path (Split-Path -Parent $PSScriptRoot) ".venv/Scripts/python.exe"
 $args = @("src/ETF_screener/scripts/churn_strategies.py", "--entry", "$Entry", "--exit", "$Exit")
 
 if ($Filter) {

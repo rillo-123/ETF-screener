@@ -40,7 +40,7 @@ def test_added_nasdaq_ticker_reopens_checked_session(tmp_path, monkeypatch):
     monkeypatch.setattr(worker, "get_paths", lambda: {"data": {"etf_db": str(db_path)}})
     monkeypatch.setattr(worker, "latest_ready_session", lambda *_: date(2026, 12, 18))
     monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--complete", "--sources", "nasdaq"])
-    monkeypatch.setenv("ETF_SCREENER_QUEUE_SESSION", "0")
+    monkeypatch.setenv("STOCK_SCREENER_QUEUE_SESSION", "0")
 
     state_path = tmp_path / "logs/database-refresh-sessions.json"
     state_path.parent.mkdir()
@@ -162,7 +162,7 @@ def test_storage_readiness_waits_for_usb_drive(monkeypatch, capsys):
     def paths():
         attempts.append(1)
         if len(attempts) < 3:
-            raise RuntimeError("ETF Screener storage is unavailable at F:")
+            raise RuntimeError("Stock Screener storage is unavailable at F:")
         return {"data": {"etf_db": "prices.db"}}
 
     monkeypatch.setattr(worker, "get_paths", paths)
@@ -181,7 +181,7 @@ def test_storage_readiness_retries_failed_preflight(monkeypatch):
     def probe(paths):
         attempts.append(paths)
         if len(attempts) == 1:
-            raise RuntimeError("ETF Screener storage is unavailable: write failed")
+            raise RuntimeError("Stock Screener storage is unavailable: write failed")
 
     monkeypatch.setattr(worker, "verify_external_storage", probe)
     monkeypatch.setattr(worker.clock_time, "sleep", waits.append)
@@ -195,7 +195,7 @@ def test_exhausted_storage_preflight_returns_retryable_exit_code(monkeypatch, ca
     monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--manual"])
 
     def unavailable():
-        raise RuntimeError("ETF Screener storage is unavailable: read-back failed")
+        raise RuntimeError("Stock Screener storage is unavailable: read-back failed")
 
     monkeypatch.setattr(worker, "ready_paths", unavailable)
     assert worker.main() == 5
@@ -372,7 +372,7 @@ def test_ticker_events_wait_for_completed_market(
         worker, "latest_ready_session", lambda source, now: date(2026, 12, 18)
     )
     monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--complete"])
-    monkeypatch.setenv("ETF_SCREENER_EMIT_TICKER_EVENTS", "1")
+    monkeypatch.setenv("STOCK_SCREENER_EMIT_TICKER_EVENTS", "1")
 
     class FakeRefresher:
         def __init__(self, **kwargs):
@@ -692,7 +692,7 @@ def test_recover_partial_session_before_checkpoint(tmp_path, monkeypatch):
     monkeypatch.setattr(worker, "get_paths", lambda: {"data": {"etf_db": str(tmp_path / "db")}})
     monkeypatch.setattr(worker, "latest_ready_session", lambda *_: date(2026, 12, 18))
     monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--complete", "--sources", "nasdaq"])
-    monkeypatch.setenv("ETF_SCREENER_QUEUE_SESSION", "1")
+    monkeypatch.setenv("STOCK_SCREENER_QUEUE_SESSION", "1")
     path = tmp_path / "queue.db"
     enqueue = queue.enqueue_session
     monkeypatch.setattr(queue, "enqueue_session", lambda *args: enqueue(*args, path=path))

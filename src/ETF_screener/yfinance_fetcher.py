@@ -2,7 +2,8 @@
 
 import json
 import logging
-import os
+
+from ETF_screener.environment import get_setting
 import random
 import re
 import sys
@@ -63,7 +64,7 @@ def _retry_pause(seconds: float, cancel_event=None) -> None:
 def _diagnostic(symbol: str, kind: str, start_date: datetime, end_date: datetime,
                 elapsed: float, gate_wait: float, error: Exception | None = None,
                 missing_columns: list[str] | None = None) -> None:
-    if os.getenv("ETF_SCREENER_YAHOO_DIAGNOSTICS") != "1":
+    if get_setting("YAHOO_DIAGNOSTICS") != "1":
         return
     payload: dict[str, object] = {
         "kind": kind,
@@ -86,14 +87,14 @@ def _diagnostic(symbol: str, kind: str, start_date: datetime, end_date: datetime
     print("YAHOO_DIAGNOSTIC " + json.dumps(payload), file=sys.stderr, flush=True)
 
 YAHOO_MIN_REQUEST_INTERVAL_SECONDS = max(
-    0.0, float(os.getenv("ETF_SCREENER_YAHOO_REQUEST_INTERVAL", "1.0"))
+    0.0, float(get_setting("YAHOO_REQUEST_INTERVAL", "1.0"))
 )
 YAHOO_RATE_LIMIT_BASE_BACKOFF_SECONDS = max(
-    1.0, float(os.getenv("ETF_SCREENER_YAHOO_RATE_BACKOFF", "30"))
+    1.0, float(get_setting("YAHOO_RATE_BACKOFF", "30"))
 )
 YAHOO_RATE_LIMIT_MAX_BACKOFF_SECONDS = max(
     YAHOO_RATE_LIMIT_BASE_BACKOFF_SECONDS,
-    float(os.getenv("ETF_SCREENER_YAHOO_RATE_MAX_BACKOFF", "900")),
+    float(get_setting("YAHOO_RATE_MAX_BACKOFF", "900")),
 )
 
 
@@ -172,7 +173,7 @@ class YFinanceFetcher:
         _YahooRequestGate.wait(cancel_event)
         gate_wait = time.monotonic() - gate_started
         request_started = time.monotonic()
-        diagnostics = os.getenv("ETF_SCREENER_YAHOO_DIAGNOSTICS") == "1"
+        diagnostics = get_setting("YAHOO_DIAGNOSTICS") == "1"
         try:
             df = yf.Ticker(symbol).history(
                 start=start_date,

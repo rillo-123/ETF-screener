@@ -1,5 +1,5 @@
 [Unit]
-Description=Read-only mobile view of ETF latest.csv
+Description=Read-only mobile view of screener prospects
 After=network-online.target
 Wants=network-online.target
 

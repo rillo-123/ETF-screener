@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, Callable, ClassVar, Dict, List
 
 import pandas as pd
-from ETF_screener.database import ETFDatabase
+from ETF_screener.database import MarketDatabase
 from ETF_screener.config_loader import get_paths
 from ETF_screener.cache_policy import cache_is_fresh, trim_cache
 
@@ -16,7 +16,7 @@ class CachedStrategyManager:
     _memory_cache: ClassVar[OrderedDict[str, Any]] = OrderedDict()
     _memory_cache_limit: ClassVar[int] = 4096
 
-    def __init__(self, db: ETFDatabase, cache_dir: str | None = None):
+    def __init__(self, db: MarketDatabase, cache_dir: str | None = None):
         self.db = db
         # All derived files live under the bounded cache root, separate from prices.
         self.cache_dir = Path(cache_dir or get_paths()["data"]["cache"]) / "indicators"

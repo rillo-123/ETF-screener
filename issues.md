@@ -2195,7 +2195,7 @@ clear diagnostics before a continuous cycle starts.
 - Reused the complete catalogue, native-turnover DSLX, and market-date freshness
   semantics from Issue-022. Result metadata separates catalogue, host-eligible,
   local-data, fresh, stale, liquidity-rejected, and evaluated counts.
-- Added the `etfs-continuous` package command with configuration-driven,
+- Added the `stock-screener-continuous` package command with configuration-driven,
   `--once`, `--continuous`, and `--validate-config` operation.
 - Replaced embedded PowerShell refresh logic with thin launchers and an
   idempotent hidden Task Scheduler installation that rejects overlapping runs.

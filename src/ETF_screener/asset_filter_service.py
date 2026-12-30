@@ -6,9 +6,9 @@ from typing import Any, Iterable
 
 import pandas as pd
 
-from ETF_screener.database import ETFDatabase
+from ETF_screener.database import MarketDatabase
 from ETF_screener.indicators import calculate_rsi
-from ETF_screener.query_service import ETFQueryService
+from ETF_screener.query_service import MarketQueryService
 from ETF_screener.storage import ParquetStorage
 
 LIQUIDITY_THRESHOLD = 250_000.0
@@ -57,11 +57,11 @@ class AssetFilterService:
     def __init__(
         self,
         *,
-        db: ETFDatabase | None = None,
+        db: MarketDatabase | None = None,
         storage: ParquetStorage | None = None,
-        query_service: ETFQueryService | None = None,
+        query_service: MarketQueryService | None = None,
     ) -> None:
-        self.query_service = query_service or ETFQueryService(db=db, storage=storage)
+        self.query_service = query_service or MarketQueryService(db=db, storage=storage)
 
     def list_filters(self) -> list[dict[str, Any]]:
         """Return the currently supported named filters."""
@@ -241,9 +241,9 @@ def get_filtered_assets(
     filters: str | Iterable[str],
     *,
     mode: str = "all",
-    db: ETFDatabase | None = None,
+    db: MarketDatabase | None = None,
     storage: ParquetStorage | None = None,
-    query_service: ETFQueryService | None = None,
+    query_service: MarketQueryService | None = None,
 ) -> dict[str, Any]:
     """Convenience wrapper for simple asset-filter calls."""
     service = AssetFilterService(

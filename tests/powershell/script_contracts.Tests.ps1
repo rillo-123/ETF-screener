@@ -120,7 +120,7 @@ Describe 'safe script entry-point contracts' {
 
     It 'supports a no-side-effect WhatIf path for Startup-folder installation' {
         $startupFolder = [Environment]::GetFolderPath('Startup')
-        $shortcutPath = Join-Path $startupFolder 'ETF Screener - Refresh.lnk'
+        $shortcutPath = Join-Path $startupFolder 'Stock Screener - Refresh.lnk'
         $before = if (Test-Path -LiteralPath $shortcutPath) {
             (Get-Item -LiteralPath $shortcutPath).LastWriteTimeUtc
         } else {

@@ -20,25 +20,27 @@ PYTHONPATH=src .venv/bin/python -c 'import uvicorn, torch, pyarrow, ETF_screener
 mkdir -p ~/.config/systemd/user
 cp -i deploy/systemd/*.service ~/.config/systemd/user/
 systemctl --user daemon-reload
-systemctl --user enable --now etf-dashboard.service etf-market-loop.service
-systemctl --user status etf-dashboard.service etf-market-loop.service
-journalctl --user -u etf-market-loop.service -f
+systemctl --user enable --now screener-dashboard.service screener-market-loop.service
+systemctl --user status screener-dashboard.service screener-market-loop.service
+journalctl --user -u screener-market-loop.service -f
 ```
 
 For unattended operation across logout, an administrator can enable linger
 with `sudo loginctl enable-linger "$USER"`. The optional mobile viewer uses
-`systemctl --user enable --now etf-latest-view.service` and port 5002.
+`systemctl --user enable --now screener-latest-view.service` and port 5002.
 The dashboard uses port 5000. For a private tunnel from the client, substitute
 your SSH host alias in `ssh -L 5001:127.0.0.1:5000 SERVER_ALIAS` and open
 `http://127.0.0.1:5001`. Remote proxies and file sharing are optional and
-require a separate access review. The [Samba example](samba/etf-files.share.example.conf)
+require a separate access review. The [Samba example](samba/screener-files.share.example.conf)
 limits the share to published output. Replace the account placeholder, verify
 the interface names and inspect the effective configuration with `testparm -s`.
 Global settings affect every share. Keep databases, credentials and models private.
 
-Disable the former `etf-exports.timer` with
-`systemctl --user disable --now etf-exports.timer` after updating the
-market-loop code. Enable `etf-kronos.service` only if you intend to run
+On an existing installation, stop and disable the older dashboard, market-loop,
+and latest-view units before enabling their renamed counterparts. They use the
+same ports and data. Disable the former `screener-exports.timer` with
+`systemctl --user disable --now screener-exports.timer` after updating the
+market-loop code. Enable `screener-kronos.service` only if you intend to run
 queued scoring.
 
 Open **Backtester → Swarm** to replay the circular-hose experiment on Nasdaq

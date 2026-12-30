@@ -122,7 +122,7 @@ def test_scan_candidates_filters_and_ranks_local_histories(tmp_path):
 
 
 def test_refreshed_ticker_requires_exact_date_and_current_catalogue(tmp_path):
-    from ETF_screener.database import ETFDatabase
+    from ETF_screener.database import MarketDatabase
     from ETF_screener.kronos_candidates import eligible_refreshed_ticker
 
     catalogue = tmp_path / "nasdaq.json"
@@ -134,7 +134,7 @@ def test_refreshed_ticker_requires_exact_date_and_current_catalogue(tmp_path):
         "Volume": 200000,
     })
     price_db = tmp_path / "prices.sqlite3"
-    with ETFDatabase(db_path=str(price_db)) as database:
+    with MarketDatabase(db_path=str(price_db)) as database:
         database.insert_dataframe(frame, "AAA")
     options = dict(lookback=70, min_turnover=1000000, min_price=5,
                    min_volume_ratio=1, max_drawdown_pct=20, min_20d_return_pct=0,
@@ -151,7 +151,7 @@ def test_refreshed_ticker_requires_exact_date_and_current_catalogue(tmp_path):
 
 
 def test_live_history_uses_parquet_for_warmup_and_requires_sqlite_session(tmp_path):
-    from ETF_screener.database import ETFDatabase, read_kronos_history
+    from ETF_screener.database import MarketDatabase, read_kronos_history
 
     dates = pd.bdate_range(end="2026-12-23", periods=270)
     older = pd.DataFrame({
@@ -162,7 +162,7 @@ def test_live_history_uses_parquet_for_warmup_and_requires_sqlite_session(tmp_pa
     latest = older.iloc[-252:-1].copy()
     latest["Close"] = 100.5
     db_path = tmp_path / "prices.sqlite3"
-    with ETFDatabase(db_path=str(db_path)) as database:
+    with MarketDatabase(db_path=str(db_path)) as database:
         database.insert_dataframe(latest, "AAA")
     wanted = dates[-2].date().isoformat()
     result = read_kronos_history(db_path, "AAA", wanted, tmp_path, 256)

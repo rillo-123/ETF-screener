@@ -1,4 +1,4 @@
-"""ETF screener for volume-based filtering."""
+"""Stock Screener for volume-based filtering."""
 
 import json
 import re
@@ -8,7 +8,7 @@ from typing import Any, Optional
 import pandas as pd
 
 from ETF_screener.data_fetcher import FinnhubFetcher
-from ETF_screener.database import ETFDatabase
+from ETF_screener.database import MarketDatabase
 from ETF_screener.indicators import add_indicators, calculate_ema, calculate_supertrend
 from ETF_screener.strategy_manager import CachedStrategyManager
 
@@ -18,10 +18,10 @@ RED = "\033[91m"
 RESET = "\033[0m"
 
 
-class ETFScreener:
+class StockScreener:
     """Screen and filter ETFs based on technical criteria."""
 
-    def __init__(self, db: Optional[ETFDatabase] = None, api_key: Optional[str] = None):
+    def __init__(self, db: Optional[MarketDatabase] = None, api_key: Optional[str] = None):
         """
         Initialize screener.
 
@@ -29,7 +29,7 @@ class ETFScreener:
             db: Database instance
             api_key: Finnhub API key (optional)
         """
-        self.db = db or ETFDatabase()
+        self.db = db or MarketDatabase()
         self.manager = CachedStrategyManager(self.db)
         self.fetcher = FinnhubFetcher(api_key=api_key) if api_key else None
         self.formats = self._load_formats()
@@ -48,7 +48,7 @@ class ETFScreener:
             min_days: Number of days to look back
             min_avg_volume: Minimum average volume threshold
             max_results: Limit results (top by volume)
-            fetch_missing: Fetch missing ETF data from Finnhub
+            fetch_missing: Fetch missing market data from Finnhub
 
         Returns:
             DataFrame with screened ETFs
@@ -65,7 +65,7 @@ class ETFScreener:
         if results.empty and fetch_missing:
             print(
                 f"No ETFs found with avg volume >= {min_avg_volume:,}. "
-                "Consider fetching more data with: etfs fetch <TICKER>"
+                "Consider fetching more data with: stock-screener fetch <TICKER>"
             )
             return pd.DataFrame()
 
@@ -78,7 +78,7 @@ class ETFScreener:
     def filter_swing_setups(
         self,
         results: pd.DataFrame,
-        db: Optional["ETFDatabase"] = None,
+        db: Optional["MarketDatabase"] = None,
         min_pullback: float = 2.0,
         max_distance_from_ema: float = 5.0,
         require_green_supertrend: bool = True,
@@ -318,10 +318,10 @@ class ETFScreener:
         self, ticker: str, days: int = 365, recalculate_indicators: bool = True
     ) -> None:
         """
-        Fetch ETF data from Finnhub and store in database.
+        Fetch market data from Finnhub and store in database.
 
         Args:
-            ticker: ETF ticker symbol
+            ticker: ticker symbol
             days: Number of days to fetch
             recalculate_indicators: Recalculate technical indicators
         """
@@ -336,3 +336,6 @@ class ETFScreener:
 
         self.db.insert_dataframe(df, ticker)
         print(f"[OK] Stored {len(df)} records for {ticker}")
+
+
+ETFScreener = StockScreener

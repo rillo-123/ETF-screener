@@ -1,4 +1,4 @@
-# ETF Screener Python API
+# Stock Screener Python API
 
 Chainable, fluent Python API for screening European Xetra ETFs with advanced technical indicators.
 
@@ -34,7 +34,7 @@ Screener(
     min_volume: int = 10_000_000,  # Minimum average volume
     days: int = 10,                 # Days to analyze
     data_dir: str = "data",         # Directory with etfs.json
-    db: Optional[ETFDatabase] = None
+    db: Optional[MarketDatabase] = None
 )
 ```
 
@@ -349,7 +349,7 @@ The Python API uses the same underlying engine as the CLI:
 
 ```bash
 # CLI equivalent:
-etfs screener --aVol 10K --supt green --timeframe 1W --st-multiplier 1.0 --close-gte 50 --close-lte 100
+stock-screener screener --aVol 10K --supt green --timeframe 1W --st-multiplier 1.0 --close-gte 50 --close-lte 100
 
 # Python API equivalent:
 Screener(min_volume=10000) \

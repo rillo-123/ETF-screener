@@ -1,5 +1,5 @@
 [Unit]
-Description=Continuously refresh ETF market data
+Description=Continuously refresh screener market data
 After=network-online.target
 Wants=network-online.target
 

@@ -3,8 +3,8 @@ import json
 import numpy as np
 import pandas as pd
 
-from ETF_screener.database import ETFDatabase
-from ETF_screener.shortlist_engine import ETFShortlistEngine
+from ETF_screener.database import MarketDatabase
+from ETF_screener.shortlist_engine import ShortlistEngine
 from ETF_screener.storage import ParquetStorage
 
 
@@ -47,11 +47,11 @@ def _prepare_engine(tmp_path):
     }
     meta_path.write_text(json.dumps(metadata), encoding="utf-8")
 
-    db = ETFDatabase(db_path=str(db_path))
+    db = MarketDatabase(db_path=str(db_path))
     db.insert_dataframe(_make_ohlcv(seed=1, slope=0.18), "CORE.DE")
     db.insert_dataframe(_make_ohlcv(seed=2, slope=0.12), "LEVD.DE")
 
-    engine = ETFShortlistEngine(
+    engine = ShortlistEngine(
         db_path=str(db_path),
         metadata_path=str(meta_path),
         storage=ParquetStorage(data_dir=str(parquet_dir)),

@@ -2,7 +2,7 @@
 
 - -Summary
 
-- Issue-023 is implemented: `etfs-continuous` validates a versioned config,
+- Issue-023 is implemented: `stock-screener-continuous` validates a versioned config,
   performs non-overlapping refresh-and-DSLX cycles, publishes atomic
   newest-date CSV snapshots and bounded diagnostics, and serves them read-only
   through the dashboard with strategy/scope filters. The Windows Task Scheduler
@@ -174,7 +174,7 @@
   cache rows: its latest volume spike is over eight times its recent average.
 - This repair checkpoint passes with 354 tests and 3 intentional skips.
 - Historical data now enters through a provider-neutral protocol and factory.
-  `ETF_SCREENER_MARKET_DATA_PROVIDER` selects `yahoo` (default) or `finnhub`
+  `STOCK_SCREENER_MARKET_DATA_PROVIDER` selects `yahoo` (default) or `finnhub`
   without changing cache refresh, persistence, screening, or dashboard code.
 - The Finnhub adapter now matches the incremental and cancellable Yahoo
   contract, normalizes its candles into the shared schema, paces requests, and
@@ -277,9 +277,9 @@
 - Locked in the first two named query signals as trend_forming and trend_weakening, with explainable match output rather than ticker-only results.
 - Kept the Query tab as the main human-facing surface for this work so signal exploration stays separate from Screener and Backtester flow.
 
-- Added a shared ETFQueryService over Parquet history and cached shortlist artifacts, with dataset-aware query schemas for price history and shortlist snapshots.
+- Added a shared MarketQueryService over Parquet history and cached shortlist artifacts, with dataset-aware query schemas for price history and shortlist snapshots.
 - Added a new Query tab in the dashboard so direct data exploration stays separate from Screener and Backtester flow, including preview tables plus equivalent API and CLI call readouts.
-- Added CLI support through etfs query and FastAPI support through /api/query/catalog and /api/query/run so GUI and terminal queries share the same backend service.
+- Added CLI support through stock-screener query and FastAPI support through /api/query/catalog and /api/query/run so GUI and terminal queries share the same backend service.
 - Verified the query branch with .\run.ps1 -Tests; the full pytest and Playwright suite passed.
 
 - Added a DSL-first strategy structure profiler and threaded its normalized scores through the backtest API, race payloads, and dashboard comparisons.

@@ -26,7 +26,7 @@ def verify_external_storage(paths: dict, *, cycles: int = 3) -> None:
             handle.read(32)
     except OSError as exc:
         raise StorageProbeError(
-            f"ETF Screener storage is unavailable at {root}: marker read failed: {exc}"
+            f"Stock Screener storage is unavailable at {root}: marker read failed: {exc}"
         ) from exc
 
     for index in range(cycles):
@@ -40,12 +40,12 @@ def verify_external_storage(paths: dict, *, cycles: int = 3) -> None:
             with scratch.open("rb") as handle:
                 if handle.read() != payload:
                     raise StorageProbeError(
-                        f"ETF Screener storage is unavailable at {root}: "
+                        f"Stock Screener storage is unavailable at {root}: "
                         f"read-back mismatch on check {index + 1}/{cycles}"
                     )
         except OSError as exc:
             raise StorageProbeError(
-                f"ETF Screener storage is unavailable at {root}: "
+                f"Stock Screener storage is unavailable at {root}: "
                 f"write/read failed on check {index + 1}/{cycles}: {exc}"
             ) from exc
         finally:
@@ -53,7 +53,7 @@ def verify_external_storage(paths: dict, *, cycles: int = 3) -> None:
                 scratch.unlink(missing_ok=True)
             except OSError as exc:
                 raise StorageProbeError(
-                    f"ETF Screener storage is unavailable at {root}: "
+                    f"Stock Screener storage is unavailable at {root}: "
                     f"temporary file cleanup failed: {exc}"
                 ) from exc
         if index + 1 < cycles:

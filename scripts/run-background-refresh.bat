@@ -10,7 +10,7 @@ if not exist "%REFRESH_SCRIPT%" (
     exit /b 1
 )
 
-start "ETF Screener Refresh" /b powershell.exe ^
+start "Stock Screener Refresh" /b powershell.exe ^
     -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden ^
     -File "%REFRESH_SCRIPT%"
 

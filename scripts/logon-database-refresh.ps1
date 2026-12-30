@@ -68,7 +68,7 @@ if (-not $acquired) {
 
 $exitCode = 1
 $logStarted = $Evening.IsPresent
-$previousYahooDiagnostics = $env:ETF_SCREENER_YAHOO_DIAGNOSTICS
+$previousYahooDiagnostics = $env:STOCK_SCREENER_YAHOO_DIAGNOSTICS
 try {
     if ($Probe) {
         Add-Content -LiteralPath $logFile -Value "[$(Get-Date -Format s)] Checking Nasdaq provider recovery."
@@ -86,8 +86,8 @@ try {
     if (-not (Test-Path -LiteralPath $worker)) { throw "Worker not found: $worker" }
     Set-Location -LiteralPath $projectRoot
     $env:PYTHONPATH = Join-Path $projectRoot 'src'
-    $env:ETF_SCREENER_YAHOO_REQUEST_INTERVAL = '2.0'
-    $env:ETF_SCREENER_YAHOO_DIAGNOSTICS = '1'
+    $env:STOCK_SCREENER_YAHOO_REQUEST_INTERVAL = '2.0'
+    $env:STOCK_SCREENER_YAHOO_DIAGNOSTICS = '1'
     if ($logStarted) {
         try {
             $networkAvailable = [System.Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable()
@@ -237,7 +237,7 @@ try {
     Add-Content -LiteralPath $logFile -Value "[$(Get-Date -Format s)] Failed: $_"
     if ($Manual) { Write-Warning "Refresh failed: $_" }
 } finally {
-    $env:ETF_SCREENER_YAHOO_DIAGNOSTICS = $previousYahooDiagnostics
+    $env:STOCK_SCREENER_YAHOO_DIAGNOSTICS = $previousYahooDiagnostics
     if ($Manual) {
         Write-Progress -Id 1 -Activity 'Nasdaq refresh' -Completed
         Write-Progress -Id 2 -Activity 'Kronos scan' -Completed

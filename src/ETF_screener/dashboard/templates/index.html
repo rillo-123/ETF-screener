@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ETF Discovery Dashboard</title>
+  <title>Stock Screener</title>
   <!-- Add Plotly.js -->
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
   <!-- Add simple Tailwind for styling -->
@@ -906,7 +906,7 @@
   <nav class="bg-slate-900 border-b border-indigo-500/30 p-4">
     <div class="px-6 flex justify-between items-center gap-6 text-white">
       <h1 class="text-2xl font-bold bg-gradient-to-r from-blue-400 to-indigo-400 bg-clip-text text-transparent">
-        ETF Discovery Lab
+        Stock Screener
       </h1>
       <div class="flex items-center gap-4">
         <div id="nav-tab-context" class="text-xs font-bold uppercase tracking-[0.18em] text-slate-300 text-right">
@@ -1303,7 +1303,7 @@ matches.show()</textarea>
       <section class="rounded-2xl border border-cyan-100 bg-white p-5 shadow-sm">
         <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8">
           <label class="text-xs font-bold text-slate-700">Market
-            <select id="kronos-market" class="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 text-sm"><option value="nasdaq">Nasdaq stocks</option><option value="sweden">Sweden stocks</option><option value="xetra">Xetra ETFs</option></select>
+            <select id="kronos-market" class="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2 text-sm"><option value="nasdaq">Nasdaq stocks</option><option value="sweden">Sweden stocks</option><option value="xetra">Xetra listings</option></select>
           </label>
           <label class="text-xs font-bold text-slate-700">Stocks to scan
             <input id="kronos-max-stocks" type="number" min="1" max="500" step="1" value="10" class="mt-1 w-full rounded-lg border border-slate-300 p-2 text-sm">

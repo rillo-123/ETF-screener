@@ -28,7 +28,7 @@ from ETF_screener.continuous_runner import (
     publish_match_csv,
     retire_removed_prospects,
 )
-from ETF_screener.database import ETFDatabase
+from ETF_screener.database import MarketDatabase
 from ETF_screener.latest_prospects import AGGREGATE_CSV, COMPRESSION_STRATEGY, prospect_exports
 
 
@@ -126,7 +126,7 @@ def test_new_active_strategy_is_discovered_and_published_from_saved_prices(tmp_p
     assert [job.name for job in jobs.jobs] == ["existing", "xetra_new_signal"]
 
     session = "2026-09-25"
-    with ETFDatabase(db_path=str(db_path)) as db:
+    with MarketDatabase(db_path=str(db_path)) as db:
         db.insert_etf_data("ONE.DE", session, 10, 15, 9, 12, 1000)
     logs = tmp_path / "logs"
     logs.mkdir()
@@ -332,7 +332,7 @@ def test_live_compression_ranks_each_saved_ticker_before_refresh_completion(tmp_
     sessions.write_text(json.dumps({
         "database": str(db_path), "sessions": {"xetra": "2026-09-24"},
     }))
-    with ETFDatabase(db_path=str(db_path)) as db:
+    with MarketDatabase(db_path=str(db_path)) as db:
         db.insert_etf_data("STALE.DE", "2026-09-24", 10, 15, 9, 12, 1000)
         db.insert_etf_data("BLOCKED.DE", session.isoformat(), 10, 15, 9, 12, 1000)
         live = LiveProspectScan(data, "xetra", session, db)

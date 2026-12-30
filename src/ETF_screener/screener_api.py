@@ -1,5 +1,5 @@
 """
-Python API for ETF Screener - chainable, fluent interface.
+Python API for Stock Screener - chainable, fluent interface.
 
 Example usage:
     screener = Screener(min_volume=10000)
@@ -9,19 +9,19 @@ Example usage:
         .filter_ema(lt=90)
         .execute())
 
-    print(results)  # DataFrame with matching ETFs
+    print(results)  # DataFrame with matching tickers
 """
 
 from typing import Any, Dict, Optional
 import pandas as pd
 
-from ETF_screener.database import ETFDatabase
-from ETF_screener.screener import ETFScreener
+from ETF_screener.database import MarketDatabase
+from ETF_screener.screener import StockScreener
 from ETF_screener.indicators import add_indicators, calculate_consecutive_streak
 
 
 class Screener:
-    """Chainable API for ETF screening and filtering."""
+    """Chainable API for instrument screening and filtering."""
 
     # Operator constants
     GT = "gt"
@@ -36,7 +36,7 @@ class Screener:
         min_volume: int = 10_000_000,
         days: int = 10,
         data_dir: str = "data",
-        db: Optional[ETFDatabase] = None,
+        db: Optional[MarketDatabase] = None,
     ):
         """
         Initialize screener.
@@ -50,8 +50,8 @@ class Screener:
         self.min_volume = min_volume
         self.days = days
         self.data_dir = data_dir
-        self.db = db or ETFDatabase()
-        self.screener = ETFScreener(db=self.db)
+        self.db = db or MarketDatabase()
+        self.screener = StockScreener(db=self.db)
 
         # Store filter specifications
         self._filters: Dict[str, Any] = {
@@ -201,7 +201,7 @@ class Screener:
 
     def filter_red_streak(self, min_days: int) -> "Screener":
         """
-        Filter for ETFs in RED (downtrend) for minimum consecutive days.
+        Filter for tickers in RED (downtrend) for minimum consecutive days.
 
         Used with filter_supertrend('red') for reversal candidates.
 
@@ -265,10 +265,10 @@ class Screener:
 
     def execute(self) -> Optional[pd.DataFrame]:
         """
-        Execute all filters and return matching ETFs.
+        Execute all filters and return matching tickers.
 
         Returns:
-            DataFrame with matching ETFs, or None if no matches
+            DataFrame with matching tickers, or None if no matches
         """
         from ETF_screener.main import evaluate_condition
 

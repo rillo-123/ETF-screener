@@ -10,16 +10,17 @@ from typing import Optional
 import pandas as pd
 import requests
 
+from ETF_screener.environment import get_setting
 from ETF_screener.market_data_provider import (
     MarketDataPermissionError,
     MarketDataRateLimitError,
 )
 
 FINNHUB_MIN_REQUEST_INTERVAL_SECONDS = max(
-    0.0, float(os.getenv("ETF_SCREENER_FINNHUB_REQUEST_INTERVAL", "1.0"))
+    0.0, float(get_setting("FINNHUB_REQUEST_INTERVAL", "1.0"))
 )
 FINNHUB_RATE_LIMIT_BACKOFF_SECONDS = max(
-    1.0, float(os.getenv("ETF_SCREENER_FINNHUB_RATE_BACKOFF", "60"))
+    1.0, float(get_setting("FINNHUB_RATE_BACKOFF", "60"))
 )
 
 

@@ -6,10 +6,10 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
-from ETF_screener.database import ETFDatabase
+from ETF_screener.database import MarketDatabase
 
 
-class TestETFDatabase:
+class TestMarketDatabase:
     """Test SQLite database functionality."""
 
     @pytest.fixture
@@ -17,7 +17,7 @@ class TestETFDatabase:
         """Create temporary database."""
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "test.db"
-            db = ETFDatabase(db_path=str(db_path))
+            db = MarketDatabase(db_path=str(db_path))
             yield db
             db.close()  # Ensure connection is closed before cleanup
 
@@ -56,7 +56,7 @@ class TestETFDatabase:
                 "INSERT INTO etf_data (ticker, date, close) VALUES (?, ?, ?)",
                 ("OLD", "2024-01-01", 100.0),
             )
-        db = ETFDatabase(db_path=str(db_path))
+        db = MarketDatabase(db_path=str(db_path))
         try:
             assert db.get_ticker_market_revisions()["OLD"].endswith(":0")
         finally:

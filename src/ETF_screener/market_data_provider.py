@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-import os
+
+from ETF_screener.environment import get_setting
 from datetime import date, datetime
 from typing import Optional, Protocol, runtime_checkable
 
@@ -51,7 +52,7 @@ class MarketDataProvider(Protocol):
 def normalize_market_data_provider_name(provider: str | None) -> str:
     """Return the canonical provider name or reject an unknown adapter."""
     value = (
-        str(provider or os.getenv("ETF_SCREENER_MARKET_DATA_PROVIDER", "yahoo"))
+        str(provider or get_setting("MARKET_DATA_PROVIDER", "yahoo"))
         .strip()
         .lower()
     )

@@ -4,8 +4,8 @@ import pandas as pd
 import pytest
 
 from ETF_screener.asset_filter_service import AssetFilterService, get_filtered_assets
-from ETF_screener.database import ETFDatabase
-from ETF_screener.query_service import ETFQueryService
+from ETF_screener.database import MarketDatabase
+from ETF_screener.query_service import MarketQueryService
 from ETF_screener.storage import ParquetStorage
 
 
@@ -34,8 +34,8 @@ def _make_filter_frame(
 
 def _make_service(tmp_path: Path) -> AssetFilterService:
     storage = ParquetStorage(data_dir=str(tmp_path / "parquet"))
-    db = ETFDatabase(db_path=str(tmp_path / "etfs.db"))
-    query_service = ETFQueryService(db=db, storage=storage)
+    db = MarketDatabase(db_path=str(tmp_path / "etfs.db"))
+    query_service = MarketQueryService(db=db, storage=storage)
     return AssetFilterService(query_service=query_service)
 
 

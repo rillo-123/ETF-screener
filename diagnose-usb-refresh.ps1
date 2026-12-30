@@ -66,7 +66,7 @@ $sleepOutput = & powercfg.exe /sleepstudy /output $sleepStudy /duration $Days 2>
 Add-Report "powercfg /sleepstudy (exit $LASTEXITCODE)" $sleepOutput
 
 try {
-    $task = & schtasks.exe /Query /TN 'ETF Screener Evening Database Refresh' /V /FO LIST 2>&1 | Out-String
+    $task = & schtasks.exe /Query /TN 'Stock Screener Evening Database Refresh' /V /FO LIST 2>&1 | Out-String
     Add-Report "Scheduled refresh task (exit $LASTEXITCODE)" $task
 } catch {
     Add-Report 'Scheduled refresh task' "Could not query task: $_"

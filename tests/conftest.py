@@ -3,7 +3,7 @@ import os
 import pytest
 
 # Unit tests must not read/write a developer's removable-drive configuration.
-os.environ["ETF_SCREENER_IGNORE_LOCAL_PATHS"] = "1"
+os.environ["STOCK_SCREENER_IGNORE_LOCAL_PATHS"] = "1"
 
 
 @pytest.fixture(autouse=True)

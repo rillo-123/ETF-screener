@@ -18,7 +18,7 @@ from ETF_screener import screener_controls
 from ETF_screener.dashboard import app_fast
 from ETF_screener.dashboard.app_fast import app
 from ETF_screener.dashboard.assets import DASHBOARD_SCRIPTS
-from ETF_screener.database import ETFDatabase
+from ETF_screener.database import MarketDatabase
 from ETF_screener.google_drive_exports import build_screen_google_sheet_title
 from ETF_screener.indicators import add_indicators
 from ETF_screener.storage import ParquetStorage
@@ -324,7 +324,7 @@ def test_ucits_catalogue_comparison_endpoint_keeps_requested_order():
 
 def test_query_run_endpoint_reads_price_history_from_service(monkeypatch, tmp_path):
     storage = ParquetStorage(data_dir=str(tmp_path / "parquet"))
-    db = app_fast.ETFDatabase(db_path=str(tmp_path / "etfs.db"))
+    db = app_fast.MarketDatabase(db_path=str(tmp_path / "etfs.db"))
     frame = pd.DataFrame(
         {
             "Date": pd.date_range("2026-01-01", periods=4, freq="D"),
@@ -340,7 +340,7 @@ def test_query_run_endpoint_reads_price_history_from_service(monkeypatch, tmp_pa
         }
     )
     storage.save_etf_data(frame, "AAA.DE")
-    service = app_fast.ETFQueryService(db=db, storage=storage)
+    service = app_fast.MarketQueryService(db=db, storage=storage)
     monkeypatch.setattr(app_fast, "get_query_service", lambda: service)
 
     response = client.get(
@@ -1204,14 +1204,14 @@ def test_dslx_worker_uses_its_own_sqlite_connection(monkeypatch, tmp_path):
     db_path = tmp_path / "thread-affine.db"
     frame = _make_fake_ohlcv("THREAD", n=30)
     frame["Open"] = frame["Close"] - 1.0
-    seed_db = app_fast.ETFDatabase(db_path=str(db_path))
+    seed_db = app_fast.MarketDatabase(db_path=str(db_path))
     seed_db.insert_dataframe(frame, "THREAD")
     seed_db.close()
 
     monkeypatch.setattr(
         app_fast,
         "get_db",
-        lambda: app_fast.ETFDatabase(db_path=str(db_path)),
+        lambda: app_fast.MarketDatabase(db_path=str(db_path)),
     )
     monkeypatch.setattr(app_fast, "_cached_screen_universe", lambda *_args: ("THREAD",))
     monkeypatch.setattr(
@@ -1493,7 +1493,7 @@ def test_cached_screen_universe_uses_db_backed_tickers_only(monkeypatch):
         raise AssertionError("screen universe should not depend on metadata keys")
 
     monkeypatch.setattr(
-        "ETF_screener.dashboard.app_fast.ETFDatabase", lambda db_path=None: FakeDb()
+        "ETF_screener.dashboard.app_fast.MarketDatabase", lambda db_path=None: FakeDb()
     )
     monkeypatch.setattr(
         "ETF_screener.dashboard.app_fast.pd.read_sql_query", fake_read_sql_query
@@ -1529,7 +1529,7 @@ def test_cached_screen_universe_checks_zero_volume_only_in_latest_30_rows(
             }
         )
 
-    with ETFDatabase(db_path=str(db_path)) as database:
+    with MarketDatabase(db_path=str(db_path)) as database:
         database.insert_dataframe(
             frame_with_volumes([0.0] * 2 + [1_000.0] * 58), "OLDZERO"
         )
@@ -3487,7 +3487,7 @@ def test_shortlist_endpoint_returns_cached_rows(monkeypatch):
             return fake_df
 
     monkeypatch.setattr(
-        "ETF_screener.dashboard.app_fast.ETFShortlistEngine",
+        "ETF_screener.dashboard.app_fast.ShortlistEngine",
         FakeEngine,
     )
 
@@ -3555,7 +3555,7 @@ def test_shortlist_endpoint_honors_scan_scope_list(monkeypatch):
             return fake_df
 
     monkeypatch.setattr(
-        "ETF_screener.dashboard.app_fast.ETFShortlistEngine",
+        "ETF_screener.dashboard.app_fast.ShortlistEngine",
         FakeEngine,
     )
     monkeypatch.setattr(
@@ -3628,7 +3628,7 @@ def test_shortlist_endpoint_caches_scoped_watchlist(monkeypatch):
             return fake_df
 
     monkeypatch.setattr(
-        "ETF_screener.dashboard.app_fast.ETFShortlistEngine",
+        "ETF_screener.dashboard.app_fast.ShortlistEngine",
         FakeEngine,
     )
     monkeypatch.setattr(
@@ -3719,7 +3719,7 @@ def test_playbook_endpoint_builds_trade_rows_with_risk_capped_stops(monkeypatch)
 
     monkeypatch.setattr("ETF_screener.dashboard.app_fast.get_db", lambda: FakeDb())
     monkeypatch.setattr(
-        "ETF_screener.dashboard.app_fast.ETFShortlistEngine",
+        "ETF_screener.dashboard.app_fast.ShortlistEngine",
         FakeEngine,
     )
     monkeypatch.setattr(

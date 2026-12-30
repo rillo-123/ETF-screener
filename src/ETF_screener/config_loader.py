@@ -1,5 +1,6 @@
 import json
-import os
+
+from ETF_screener.environment import get_setting
 from pathlib import Path
 from typing import Any, Dict, cast
 
@@ -11,7 +12,7 @@ def _check_external_storage(paths: Dict[str, Any]) -> None:
     root = paths.get("external_storage_root")
     if root and not (Path(root) / ".etf-screener-storage").is_file():
         raise RuntimeError(
-            f"ETF Screener storage is unavailable at {root}. Connect the Kingston "
+            f"Stock Screener storage is unavailable at {root}. Connect the Kingston "
             "SSD or update config/paths.local.json. No replacement store was created."
         )
 
@@ -30,7 +31,7 @@ def get_paths(*, validate_storage: bool = True) -> Dict[str, Any]:
     with open(path_file, "r", encoding="utf-8") as f:
         paths = cast(Dict[str, Any], json.load(f))
     local_file = config_dir / "paths.local.json"
-    if local_file.exists() and os.getenv("ETF_SCREENER_IGNORE_LOCAL_PATHS") != "1":
+    if local_file.exists() and get_setting("IGNORE_LOCAL_PATHS") != "1":
         with local_file.open(encoding="utf-8") as handle:
             overrides = json.load(handle)
         storage_mode = overrides.get("storage_mode", "external")

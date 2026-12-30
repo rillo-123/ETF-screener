@@ -1,7 +1,7 @@
 <#
 run_all_tests.ps1
 
-Comprehensive test and code quality suite for ETF Screener project.
+Comprehensive test and code quality suite for Stock Screener project.
 
 Usage:
   .\run_all_tests.ps1                    # Run pytest only
@@ -50,7 +50,7 @@ if ($Help) {
     Write-Host @"
 run_all_tests.ps1
 
-Comprehensive test and code quality suite for ETF Screener project.
+Comprehensive test and code quality suite for Stock Screener project.
 
 Usage:
   .\scripts\run_all_tests.ps1
@@ -104,7 +104,7 @@ $progressTotal = 1
 
 $playwrightTest = Join-Path $testsRoot 'test_dashboard_playwright.py'
 $optimizationTests = @(
-    'tests/test_database.py::TestETFDatabase::test_get_ohlcv_frames_batches_tickers_and_omits_legacy_columns',
+    'tests/test_database.py::TestMarketDatabase::test_get_ohlcv_frames_batches_tickers_and_omits_legacy_columns',
     'tests/test_market_data_service.py::test_nasdaq_vitality_query_is_limited_to_candidate_symbols',
     'tests/test_dashboard_api.py::test_screen_endpoint_applies_dslx_named_liquidity_universe',
     'tests/test_dashboard_api.py::test_structural_dslx_screen_reuses_cached_result',
@@ -194,7 +194,7 @@ try {
     $Cyan = 'Cyan'
 
     Write-Host "`n" + ("="*60) -ForegroundColor $Cyan
-    Write-Host "ETF SCREENER - TEST & CODE QUALITY SUITE" -ForegroundColor $Cyan
+    Write-Host "Stock Screener - TEST & CODE QUALITY SUITE" -ForegroundColor $Cyan
     Write-Host ("="*60) -ForegroundColor $Cyan
 
     # ===================== PYTEST =====================

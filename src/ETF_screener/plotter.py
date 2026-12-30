@@ -1,4 +1,4 @@
-"""Plotting utilities for ETF analysis."""
+"""Plotting utilities for market analysis."""
 
 from pathlib import Path
 
@@ -15,7 +15,7 @@ matplotlib.use("Agg")
 
 
 class PortfolioPlotter:
-    """Plot ETF data with technical indicators."""
+    """Plot market data with technical indicators."""
 
     def __init__(self, output_dir: str = "plots"):
         """
@@ -51,11 +51,11 @@ class PortfolioPlotter:
         format: str = "svg",
     ) -> Path:
         """
-        Create comprehensive ETF analysis plot.
+        Create comprehensive market analysis plot.
 
         Args:
             df: DataFrame with OHLCV and indicator data
-            symbol: ETF symbol
+            symbol: ticker symbol
             figsize: Figure size tuple
             format: Output format ('svg' or 'png', default 'svg')
 
@@ -614,7 +614,7 @@ class PortfolioPlotter:
 
         Args:
             df: DataFrame with price data
-            symbol: ETF symbol
+            symbol: ticker symbol
             format: Output format ('svg' or 'png', default 'svg')
 
         Returns:

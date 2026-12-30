@@ -8,7 +8,7 @@ from typing import Any
 
 from ETF_screener.asset_filter_service import AssetFilterService, get_filtered_assets
 from ETF_screener.data_fetcher import FinnhubFetcher
-from ETF_screener.database import ETFDatabase
+from ETF_screener.database import ETFDatabase, MarketDatabase
 from ETF_screener.etf_discovery import ETFDiscovery
 from ETF_screener.indicators import (
     add_indicators,
@@ -20,7 +20,7 @@ from ETF_screener.market_data_provider import (
     MarketDataProvider,
     create_market_data_provider,
 )
-from ETF_screener.screener import ETFScreener
+from ETF_screener.screener import ETFScreener, StockScreener
 from ETF_screener.screener_api import Screener
 from ETF_screener.storage import ParquetStorage
 from ETF_screener.xetra_extractor import XETRETFExtractor
@@ -44,6 +44,7 @@ __all__ = [
     "YFinanceFetcher",
     "MarketDataProvider",
     "create_market_data_provider",
+    "MarketDatabase",
     "ETFDatabase",
     "AssetFilterService",
     "ETFDiscovery",
@@ -54,6 +55,7 @@ __all__ = [
     "calculate_supertrend",
     "get_filtered_assets",
     "InteractivePlotter",
+    "StockScreener",
     "ETFScreener",
     "Screener",
     "ParquetStorage",
