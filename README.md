@@ -535,7 +535,7 @@ its database refresh log.
 
 
 The Issue-023 continuous runner refreshes the configured universes, evaluates the
-explicitly listed DSLX jobs, and atomically publishes the newest-date matches to
+configured and discovered DSLX jobs, and atomically publishes the newest-date matches to
 `data/continuous/latest_matches.csv`. Configure it in
 `config/continuous_runner.json`.
 

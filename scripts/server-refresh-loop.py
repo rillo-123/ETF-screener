@@ -1,10 +1,11 @@
-"""Continuously check eligible market sessions and trigger the Kronos service."""
+"""Refresh eligible market sessions and maintain the published exports."""
 
 from __future__ import annotations
 
 import json
 import os
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -14,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PYTHON = ROOT / ".venv/bin/python"
 LOCK = ROOT / "logs/server-refresh.lock"
 REFRESH = ROOT / "scripts/refresh-databases.py"
+PUBLISH_EXPORTS = ROOT / "scripts/publish-kronos-exports.py"
+EXPORT_INTERVAL_SECONDS = 60
 
 
 def refresh_once(*, queue_kronos: bool = True) -> int:
@@ -26,8 +29,9 @@ def refresh_once(*, queue_kronos: bool = True) -> int:
         environment["ETF_SCREENER_QUEUE_SESSION"] = "1"
     with subprocess.Popen(
         [
-            str(PYTHON), "-u", str(REFRESH), "--complete", "--idle",
-            "--sources", "xetra", "sweden", "nasdaq",
+            str(PYTHON), "-u", str(REFRESH), "--complete", "--idle", "--stream-dslx",
+            "--discover-listings",
+            "--sources", "xetra", "sweden", "nasdaq", "norway", "denmark",
         ],
         cwd=ROOT,
         env=environment,
@@ -54,24 +58,48 @@ def refresh_once(*, queue_kronos: bool = True) -> int:
     return code
 
 
+def publish_exports_loop(stop: threading.Event) -> None:
+    """Keep copying reports and finalizing DSLX while a price pass is running."""
+    environment = os.environ.copy()
+    environment["PYTHONPATH"] = str(ROOT / "src")
+    while not stop.is_set():
+        try:
+            result = subprocess.run(
+                [str(PYTHON), "-B", str(PUBLISH_EXPORTS)],
+                cwd=ROOT, env=environment, check=False,
+            )
+            if result.returncode:
+                print(f"Export publisher exited with status {result.returncode}.", flush=True)
+        except OSError as exc:
+            print(f"Could not start export publisher: {exc}", flush=True)
+        stop.wait(EXPORT_INTERVAL_SECONDS)
+
+
 def main() -> None:
     import fcntl
 
     LOCK.parent.mkdir(parents=True, exist_ok=True)
     print("Continuous market refresh started; Yahoo request spacing is 1 second.", flush=True)
-    while True:
-        with LOCK.open("a+b") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                time.sleep(1)
-                continue
-            try:
-                options = json.loads(KRONOS_CONFIG.read_text(encoding="utf-8"))
-                code = refresh_once(queue_kronos=options.get("enabled", True))
-            finally:
-                fcntl.flock(lock, fcntl.LOCK_UN)
-        time.sleep(300 if code == 0 else 900)
+    stop_exports = threading.Event()
+    threading.Thread(
+        target=publish_exports_loop, args=(stop_exports,), daemon=True,
+    ).start()
+    try:
+        while True:
+            with LOCK.open("a+b") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    time.sleep(1)
+                    continue
+                try:
+                    options = json.loads(KRONOS_CONFIG.read_text(encoding="utf-8"))
+                    code = refresh_once(queue_kronos=options.get("enabled", True))
+                finally:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+            time.sleep(300 if code == 0 else 900)
+    finally:
+        stop_exports.set()
 
 
 if __name__ == "__main__":

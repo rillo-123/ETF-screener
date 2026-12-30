@@ -389,6 +389,12 @@ function inferBacktestExchange(ticker) {
   if (symbol.endsWith(".ST") || symbol.endsWith(".SS")) {
     return "sweden";
   }
+  if (symbol.endsWith(".OL")) {
+    return "norway";
+  }
+  if (symbol.endsWith(".CO")) {
+    return "denmark";
+  }
   if (symbol.endsWith(".DE") || symbol.endsWith(".F") || symbol.endsWith(".DU") || symbol.endsWith(".HM") || symbol.endsWith(".SG") || symbol.endsWith(".BE") || symbol.endsWith(".MU")) {
     return "xetra";
   }

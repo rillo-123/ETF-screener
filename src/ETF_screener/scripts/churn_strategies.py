@@ -901,6 +901,10 @@ def filter_tickers_by_exchange_and_list(
         exchange_key = "xetra"
     elif exchange_key in {"sweden", "swe", "stockholm", "se", "ss", "st"}:
         exchange_key = "sweden"
+    elif exchange_key in {"norway", "oslo", "no", "ol"}:
+        exchange_key = "norway"
+    elif exchange_key in {"denmark", "copenhagen", "dk", "co"}:
+        exchange_key = "denmark"
 
     scope_key = str(scan_scope or "exchange").strip().lower()
     if scope_key in {"custom", "list", "selected", "chosen"}:
@@ -916,6 +920,10 @@ def filter_tickers_by_exchange_and_list(
     elif scope_key in {"sweden", "swe", "stockholm", "se", "ss", "st"}:
         scope_key = "sweden"
         exchange_key = "sweden"
+    elif scope_key in {"norway", "oslo", "no", "ol"}:
+        scope_key = exchange_key = "norway"
+    elif scope_key in {"denmark", "copenhagen", "dk", "co"}:
+        scope_key = exchange_key = "denmark"
     else:
         scope_key = "exchange"
 
@@ -945,6 +953,10 @@ def filter_tickers_by_exchange_and_list(
             return (
                 upper.endswith(".ST") or upper.endswith(".SE") or upper.endswith(".SS")
             )
+        if exchange_key == "norway":
+            return upper.endswith(".OL")
+        if exchange_key == "denmark":
+            return upper.endswith(".CO")
         return True
 
     filtered = [

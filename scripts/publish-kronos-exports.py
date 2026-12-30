@@ -101,17 +101,27 @@ def refresh_exports(data: Path) -> int:
 
 
 if __name__ == "__main__":
-    from ETF_screener.continuous_runner import publish_completed_compression
+    from ETF_screener.continuous_runner import (
+        load_runner_config, publish_completed_prospects, publish_prospect_aggregate, retire_removed_prospects,
+    )
 
     print(f"Refreshed {refresh_exports(DATA)} published files.")
+    config = load_runner_config()
+    for path in retire_removed_prospects(DATA, config):
+        print(f"Archived retired DSLX exports in {path}.")
     errors = []
-    for universe in ("xetra", "sweden", "nasdaq"):
+    for universe in config.universes:
         try:
-            count = publish_completed_compression(DATA, universe)
+            results = publish_completed_prospects(DATA, config, universe)
         except (OSError, RuntimeError, ValueError) as exc:
             errors.append(f"{universe}: {exc}")
             continue
-        if count is not None:
-            print(f"Published {count} {universe} DSLX compression breakout matches.")
+        for job, result in results.items():
+            if isinstance(result, int):
+                print(f"Published {result} DSLX matches for {job}.")
+            else:
+                errors.append(f"{job}: {result}")
+    for strategy in dict.fromkeys(job.file.stem for job in config.jobs):
+        publish_prospect_aggregate(DATA, strategy)
     if errors:
         raise SystemExit("\n".join(errors))

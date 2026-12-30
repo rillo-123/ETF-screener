@@ -136,6 +136,8 @@ SCREEN_PRESET_CONFIG_PATH = Path("config") / "screener_presets.json"
 SCREEN_PRESET_DEFAULT_NAME = "Sequence Default"
 XETRA_METADATA_PATH = Path("config") / "xetra.json"
 SWEDEN_METADATA_PATH = Path("config") / "sweden.json"
+NORWAY_METADATA_PATH = Path("config") / "norway.json"
+DENMARK_METADATA_PATH = Path("config") / "denmark.json"
 NASDAQ_METADATA_PATH = Path("config") / "nasdaq.json"
 LEGACY_ETFS_METADATA_PATH = Path("config") / "etfs.json"
 BLACKLIST_PATH = Path("config") / "blacklist.json"
@@ -821,6 +823,10 @@ def _backtest_ticker_exchange_bucket(ticker: object) -> str:
     symbol = str(ticker or "").upper()
     if symbol.endswith((".ST", ".SS")):
         return "sweden"
+    if symbol.endswith(".OL"):
+        return "norway"
+    if symbol.endswith(".CO"):
+        return "denmark"
     if symbol.endswith((".DE", ".F", ".DU", ".HM", ".SG", ".BE", ".MU")):
         return "xetra"
     if symbol and "." not in symbol:
@@ -1419,6 +1425,8 @@ def _cached_dashboard_tickers(
         for etf_path in (
             XETRA_METADATA_PATH,
             SWEDEN_METADATA_PATH,
+            NORWAY_METADATA_PATH,
+            DENMARK_METADATA_PATH,
             NASDAQ_METADATA_PATH,
             LEGACY_ETFS_METADATA_PATH,
         ):
@@ -1470,16 +1478,15 @@ def _cached_dashboard_universe(
             db_info.get("source") or fallback_info.get("source") or ""
         ).lower()
         exchange = _backtest_ticker_exchange_bucket(upper_ticker)
-        if upper_ticker.endswith((".ST", ".SS")):
-            exchange = "sweden"
-        elif upper_ticker in nasdaq_symbols:
-            exchange = "nasdaq"
-        elif "sweden" in source_hint:
-            exchange = "sweden"
-        elif "nasdaq" in source_hint or "nasdaqlisted.txt" in source_hint:
-            exchange = "nasdaq"
-        elif "xetra" in source_hint or "etfs.json" in source_hint:
-            exchange = "xetra"
+        if exchange not in {"sweden", "norway", "denmark"}:
+            if upper_ticker in nasdaq_symbols:
+                exchange = "nasdaq"
+            elif "sweden" in source_hint:
+                exchange = "sweden"
+            elif "nasdaq" in source_hint or "nasdaqlisted.txt" in source_hint:
+                exchange = "nasdaq"
+            elif "xetra" in source_hint or "etfs.json" in source_hint:
+                exchange = "xetra"
 
         name = (
             str(
@@ -1515,11 +1522,13 @@ def _cached_dashboard_universe(
 
 @lru_cache(maxsize=1)
 def _cached_etf_metadata_map() -> dict[str, dict[str, object]]:
-    """Load metadata from config/xetra.json, config/sweden.json, config/nasdaq.json, and config/etfs.json."""
+    """Load metadata from the tracked market catalogues."""
     normalized: dict[str, dict[str, object]] = {}
     for etf_path in (
         XETRA_METADATA_PATH,
         SWEDEN_METADATA_PATH,
+        NORWAY_METADATA_PATH,
+        DENMARK_METADATA_PATH,
         NASDAQ_METADATA_PATH,
         LEGACY_ETFS_METADATA_PATH,
     ):
@@ -1800,6 +1809,10 @@ def _normalize_market_source(value: object | None) -> str:
         return "nasdaq"
     if cleaned in {"sweden", "stockholm", "stockholms", "se", "ss", "st"}:
         return "sweden"
+    if cleaned in {"norway", "oslo", "no", "ol"}:
+        return "norway"
+    if cleaned in {"denmark", "copenhagen", "dk", "co"}:
+        return "denmark"
     if cleaned in {"list", "chosen", "chosen_list", "custom"}:
         return "list"
     if cleaned in {"all_lists", "alllists", "all list", "all lists"}:
@@ -1817,6 +1830,10 @@ def _market_source_config(source: object | None) -> tuple[Path, str]:
         return NASDAQ_METADATA_PATH, "active"
     if normalized == "sweden":
         return SWEDEN_METADATA_PATH, "active"
+    if normalized == "norway":
+        return NORWAY_METADATA_PATH, "active"
+    if normalized == "denmark":
+        return DENMARK_METADATA_PATH, "active"
     if normalized == "list":
         return CUSTOM_TICKER_LIST_CONFIG_PATH, "active"
     return XETRA_METADATA_PATH, "active"
@@ -3352,11 +3369,8 @@ def _refresh_market_data_for_gui(
 ) -> dict[str, object] | None:
     """Top up market data for GUI-driven actions when a user asks for it."""
     if _normalize_market_source(source) == "all":
-        # Refresh both maintained source lists. The screen itself uses the
-        # union of tracked database tickers, so this grows the usable universe
-        # without requiring a fictional complete company/ETF master list.
         results = []
-        for child_source in ("xetra", "nasdaq", "sweden"):
+        for child_source in ("xetra", "nasdaq", "sweden", "norway", "denmark"):
             result = _refresh_market_data_for_gui(
                 source=child_source,
                 ticker_list=ticker_list,
@@ -3452,7 +3466,7 @@ async def shortlist(
         scan_scope=normalized_scope,
         ticker_list=ticker_list,
     )
-    is_scoped_shortlist = normalized_scope in {"list", "sweden", "nasdaq"} or bool(
+    is_scoped_shortlist = normalized_scope in {"list", "sweden", "nasdaq", "norway", "denmark"} or bool(
         str(ticker_list or "").strip()
     )
     engine = ETFShortlistEngine(
@@ -3578,7 +3592,7 @@ async def playbook(
         scan_scope=normalized_scope,
         ticker_list=ticker_list,
     )
-    is_scoped_playbook = normalized_scope in {"list", "sweden", "nasdaq"} or bool(
+    is_scoped_playbook = normalized_scope in {"list", "sweden", "nasdaq", "norway", "denmark"} or bool(
         str(ticker_list or "").strip()
     )
     engine = ETFShortlistEngine(
@@ -4201,7 +4215,7 @@ async def screen(
                 source_name = source.removeprefix("universe.")
                 if source_name in custom_universes:
                     continue
-                if source_name not in {"etfs", "xetra", "nasdaq", "sweden"}:
+                if source_name not in {"etfs", "xetra", "nasdaq", "sweden", "norway", "denmark"}:
                     raise DSLXError(f"Unsupported dashboard source '{source}'")
                 source_catalogue = (
                     list(_load_metadata_file_map(NASDAQ_METADATA_PATH).keys())

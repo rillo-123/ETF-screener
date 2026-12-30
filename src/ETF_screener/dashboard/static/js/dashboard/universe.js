@@ -11,6 +11,12 @@ function normalizeExchangeFilter(value) {
   if (["sweden", "stockholm", "stockholms", "se", "ss", "st"].includes(cleaned)) {
     return "sweden";
   }
+  if (["norway", "oslo", "no", "ol"].includes(cleaned)) {
+    return "norway";
+  }
+  if (["denmark", "copenhagen", "dk", "co"].includes(cleaned)) {
+    return "denmark";
+  }
   return "all";
 }
 
@@ -25,21 +31,22 @@ function normalizeScanScope(value) {
   if (["all_lists", "alllists", "all list", "all lists"].includes(cleaned)) {
     return "list";
   }
-  if (["sweden", "stockholm", "stockholms", "se", "ss", "st"].includes(cleaned)) {
-    return "sweden";
-  }
   if (["all", "all_markets", "all-markets"].includes(cleaned)) {
     return "all";
   }
-  if (["xetra", "germany", "de", "exchange", "all"].includes(cleaned)) {
-    return "xetra";
-  }
-  return "xetra";
+  const exchange = normalizeExchangeFilter(cleaned);
+  return exchange === "all" ? "xetra" : exchange;
 }
 
 function getTickerExchangeBucket(ticker, label = "") {
   const upperTicker = String(ticker || "").toUpperCase();
   const upperLabel = String(label || "").toUpperCase();
+  if (upperTicker.endsWith(".OL")) {
+    return "norway";
+  }
+  if (upperTicker.endsWith(".CO")) {
+    return "denmark";
+  }
   if (/\.(ST|SE|SS)$/.test(upperTicker) || upperLabel.includes("STOCKHOLM") || upperLabel.includes("SWED") || upperTicker.includes("SWE")) {
     return "sweden";
   }
@@ -88,12 +95,13 @@ function setTickerSelectUniverse(items) {
       }
       const ticker = String(item.ticker || item.value || item.symbol || "").toUpperCase();
       const label = String(item.label || item.text || item.name || item.ticker || item.value || "").trim();
-      const exchange = getTickerExchangeBucket(
+      const tickerMarket = getTickerExchangeBucket(
         item.ticker || item.value || item.symbol || "",
         item.label || item.text || item.name || item.exchange || "",
-      ) === "sweden"
-        ? "sweden"
-        : normalizeExchangeFilter(item.exchange || getTickerExchangeBucket(item.ticker || item.value || item.symbol || "", item.label || item.text || item.name || ""));
+      );
+      const exchange = ["sweden", "norway", "denmark"].includes(tickerMarket)
+        ? tickerMarket
+        : normalizeExchangeFilter(item.exchange || tickerMarket);
       return {
         ticker,
         label,
@@ -117,7 +125,7 @@ function getScopeTickers(scope) {
 
 function getFilteredTickerUniverse() {
   const scope = normalizeScanScope(tickerScanScope);
-  if (scope === "xetra" || scope === "sweden" || scope === "nasdaq") {
+  if (scope !== "all" && scope !== "list") {
     return tickerSelectUniverse.filter((item) => item.exchange === scope);
   }
   const scopeTickers = new Set(getScopeTickers(scope));
@@ -181,8 +189,7 @@ function renderTickerSelectOptions({ preserveSelection = true } = {}) {
   } else {
     ticker.value = "";
   }
-  ticker.disabled = ((normalizedScope === "sweden" || normalizedScope === "nasdaq") && visible.length === 0)
-    || (normalizedScope === "list" && visible.length === 0);
+  ticker.disabled = visible.length === 0 && ["sweden", "norway", "denmark", "nasdaq", "list"].includes(normalizedScope);
   tickerSelectLastValue = ticker.value || "";
   writeStickyValue(LAST_TICKER_SELECT_KEY, tickerSelectLastValue);
 }
@@ -557,6 +564,9 @@ function describeActiveScanScope(scope = tickerScanScope) {
   if (normalized === "sweden") {
     return "Sweden universe";
   }
+  if (normalized === "norway" || normalized === "denmark") {
+    return `${getActiveSourceLabel(normalized)} universe`;
+  }
   if (normalized === "nasdaq") {
     return "Nasdaq universe";
   }
@@ -578,6 +588,12 @@ function getActiveSourceLabel(scope = tickerScanScope, options = {}) {
   }
   if (normalized === "sweden") {
     return "Sweden";
+  }
+  if (normalized === "norway") {
+    return "Norway";
+  }
+  if (normalized === "denmark") {
+    return "Denmark";
   }
   if (normalized === "nasdaq") {
     return "Nasdaq";

@@ -6,18 +6,46 @@ import io
 import json
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+import re
+from urllib.parse import urlencode
 
 
-EXPORTS = Path(__file__).resolve().parents[2] / "data/exports/scans/dslx"
-MARKETS = {"xetra": "Xetra", "sweden": "Sweden", "nasdaq": "Nasdaq"}
+COMPRESSION_STRATEGY = "ha_compression_breakout"
+AGGREGATE_CSV = "all-markets.csv"
+
+
+def prospect_exports(data: Path, strategy: str) -> Path:
+    return data / "exports" / "scans" / "dslx" / strategy
+
+
+EXPORTS = prospect_exports(Path(__file__).resolve().parents[2] / "data", COMPRESSION_STRATEGY)
+MARKETS = {
+    "xetra": "Xetra", "sweden": "Sweden", "norway": "Norway",
+    "denmark": "Denmark", "nasdaq": "Nasdaq",
+}
 MOBILE_COLUMNS = {
     "rank": "Rank", "ticker": "Ticker", "entry_date": "Signal date", "entry_price": "Entry price",
 }
 
 
+def available_strategies(default: Path) -> tuple[str, ...]:
+    others = sorted(
+        folder.name for folder in default.parent.glob("*")
+        if folder != default and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", folder.name)
+        and (folder / AGGREGATE_CSV).is_file()
+    )
+    preferred = (COMPRESSION_STRATEGY,) if default.is_dir() else ()
+    return (*preferred, *others)
+
+
+def strategy_query(strategy: str) -> str:
+    return "" if strategy == COMPRESSION_STRATEGY else "?" + urlencode({"strategy": strategy})
+
+
 def render_html(content: str, *, session: str = "", matching_tickers: int | None = None,
                 universe: str = "nasdaq", csv_path: str = "/latest.csv",
-                prefix: str = "", compact: bool = False) -> bytes:
+                prefix: str = "", compact: bool = False,
+                strategy: str = COMPRESSION_STRATEGY, strategies: tuple[str, ...] = ()) -> bytes:
     reader = csv.DictReader(io.StringIO(content))
     fields = reader.fieldnames or []
     labels = dict.fromkeys(fields)
@@ -49,17 +77,31 @@ def render_html(content: str, *, session: str = "", matching_tickers: int | None
         else f"{len(rows)} rows"
     )
     market = MARKETS[universe]
+    query = strategy_query(strategy)
     nav = []
     for name, label in MARKETS.items():
         current = " aria-current='page'" if name == universe else ""
-        nav.append(f"<a href='{prefix}/{name}/'{current}>{label}</a>")
+        nav.append(f"<a href='{prefix}/{name}/{query}'{current}>{label}</a>")
+    strategy_options = []
+    for name in strategies:
+        selected = " selected" if name == strategy else ""
+        option = html.escape(name)
+        strategy_options.append(f"<option value='{option}'{selected}>{option}</option>")
+    strategy_picker = (
+        f"<form method='get' action='{prefix}/{universe}/'>"
+        f"<label for='strategy'>Strategy</label> <select id='strategy' name='strategy'>"
+        f"{''.join(strategy_options)}</select> <button type='submit'>Show</button></form>"
+        if len(strategy_options) > 1 else ""
+    )
+    strategy_label = "Compression breakout" if strategy == COMPRESSION_STRATEGY else html.escape(strategy)
     return (
         "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
         f"<title>Latest {market} DSLX prospects</title>"
         "<style>body{font:16px system-ui;margin:1rem;color:#17212b;background:#f6f8fa}"
         "main{max-width:72rem;margin:auto}h1{font-size:clamp(1.4rem,5vw,2rem)}"
-        "a{color:#075ca8}p{color:#52606d}nav{display:flex;flex-wrap:wrap;gap:.45rem}"
+        "a{color:#075ca8}p{color:#52606d}nav{display:flex;flex-wrap:wrap;gap:.45rem;margin-bottom:.6rem}"
+        "form{margin-bottom:.75rem}select,button{font:inherit;min-height:44px}"
         "nav a,.download{box-sizing:border-box;display:inline-flex;align-items:center;"
         "min-height:44px;padding:.4rem .8rem;border:1px solid #d5dfe6;"
         "border-radius:.5rem;background:white;text-decoration:none}"
@@ -70,15 +112,18 @@ def render_html(content: str, *, session: str = "", matching_tickers: int | None
         "th{background:#e8eff5}.empty{padding:1rem;border-radius:.5rem;background:white}"
         "</style></head><body><main>"
         f"<h1>Latest {market} DSLX prospects</h1>"
+        f"{strategy_picker}"
         f"<nav aria-label='Markets'>{''.join(nav)}</nav>"
-        f"<p>Compression breakout{session_label} · {count_label}</p>"
-        f"{table}<p><a class='download' href='{csv_path}'>Download latest.csv</a></p>"
+        f"<p>{strategy_label}{session_label} · {count_label}</p>"
+        f"{table}<p><a class='download' href='{csv_path}{query}'>Download latest.csv</a> "
+        f"<a class='download' href='{prefix}/{AGGREGATE_CSV}{query}'>Download all markets</a></p>"
         "</main></body></html>"
     ).encode("utf-8")
 
 
 def render_export(path: Path, content: bytes, *, universe: str, csv_path: str,
-                  prefix: str = "", compact: bool = False) -> bytes:
+                  prefix: str = "", compact: bool = False,
+                  strategy: str = COMPRESSION_STRATEGY, strategies: tuple[str, ...] = ()) -> bytes:
     try:
         summary = json.loads(path.with_name("latest-summary.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -90,4 +135,5 @@ def render_export(path: Path, content: bytes, *, universe: str, csv_path: str,
         content.decode("utf-8-sig"), session=str(summary.get("required_market_date") or ""),
         matching_tickers=matching_tickers if type(matching_tickers) is int else None,
         universe=universe, csv_path=csv_path, prefix=prefix, compact=compact,
+        strategy=strategy, strategies=strategies,
     )

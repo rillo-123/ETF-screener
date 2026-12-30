@@ -1,4 +1,6 @@
 import csv
+from dataclasses import replace
+from datetime import date, datetime, timedelta, timezone
 import json
 import logging
 from pathlib import Path
@@ -13,15 +15,21 @@ from ETF_screener.continuous_runner import (
     ContinuousRunner,
     ContinuousRunnerConfigError,
     DSLXJob,
+    JobPrices,
+    LiveProspectScan,
     ProcessLock,
     RunnerAlreadyActiveError,
     RunnerConfig,
     configure_logging,
     load_runner_config,
     main,
-    publish_completed_compression,
+    publish_completed_prospects,
+    publish_prospect_aggregate,
     publish_match_csv,
+    retire_removed_prospects,
 )
+from ETF_screener.database import ETFDatabase
+from ETF_screener.latest_prospects import AGGREGATE_CSV, COMPRESSION_STRATEGY, prospect_exports
 
 
 def _config(tmp_path: Path) -> RunnerConfig:
@@ -73,7 +81,7 @@ def test_default_continuous_runner_config_is_valid():
     assert config.enabled is True
     assert config.run_mode == "continuous"
     assert config.log_file == Path("logs/continuous-runner.log").resolve()
-    assert config.universes == ("xetra", "sweden", "nasdaq")
+    assert config.universes == ("xetra", "sweden", "nasdaq", "norway", "denmark")
     assert config.refresh == {
         "depth": 180,
         "stale_after_days": 0,
@@ -82,7 +90,64 @@ def test_default_continuous_runner_config_is_valid():
         "rebuild_shortlist": False,
     }
     assert {job.scan_scope for job in config.jobs} == set(config.universes)
-    assert {job.file.name for job in config.jobs} == {"ha_compression_breakout.dslx"}
+    active_files = set(Path("strategies/dslx").resolve().glob("*.dslx"))
+    assert {(job.file, job.scan_scope) for job in config.jobs} == {
+        (path, market) for path in active_files for market in config.universes
+    }
+
+
+def test_new_active_strategy_is_discovered_and_published_from_saved_prices(tmp_path, monkeypatch):
+    active = tmp_path / "strategies" / "dslx"
+    active.mkdir(parents=True)
+    archive = active.parent / "archive"
+    archive.mkdir()
+    original = Path("strategies/dslx/simple_green.dslx").read_text(encoding="utf-8")
+    (active / "existing.dslx").write_text(original, encoding="utf-8")
+    (archive / "archived.dslx").write_text(original, encoding="utf-8")
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    catalogue = config_dir / "xetra.json"
+    catalogue.write_text('["ONE.DE"]', encoding="utf-8")
+    settings = json.loads(DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+    settings.update(universes=["xetra"], dslx_jobs=[{
+        "name": "existing", "file": "existing.dslx", "scan_scope": "xetra",
+    }])
+    config_path = config_dir / "continuous_runner.json"
+    config_path.write_text(json.dumps(settings), encoding="utf-8")
+    db_path = tmp_path / "market.db"
+    monkeypatch.setattr("ETF_screener.continuous_runner.PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr("ETF_screener.continuous_runner.UNIVERSE_FILES", {"xetra": catalogue})
+    monkeypatch.setattr("ETF_screener.continuous_runner.get_paths", lambda: {"data": {"etf_db": str(db_path)}})
+    assert [job.name for job in load_runner_config(config_path).jobs] == ["existing"]
+
+    (active / "new_signal.dslx").write_text(original, encoding="utf-8")
+    (active / "draft.dslx").write_text("strategy draft {", encoding="utf-8")
+    jobs = load_runner_config(config_path)
+    assert [job.name for job in jobs.jobs] == ["existing", "xetra_new_signal"]
+
+    session = "2026-09-25"
+    with ETFDatabase(db_path=str(db_path)) as db:
+        db.insert_etf_data("ONE.DE", session, 10, 15, 9, 12, 1000)
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "database-refresh-sessions.json").write_text(json.dumps({
+        "database": str(db_path), "sessions": {"xetra": session},
+    }), encoding="utf-8")
+    data = tmp_path / "data"
+    assert publish_completed_prospects(data, jobs, "xetra") == {"existing": 1, "xetra_new_signal": 1}
+    with (prospect_exports(data, "new_signal") / AGGREGATE_CSV).open(newline="") as file:
+        assert [row["ticker"] for row in csv.DictReader(file)] == ["ONE.DE"]
+
+    (active / "new_signal.dslx").unlink()
+    (active / "existing.dslx").unlink()
+    after_removal = load_runner_config(config_path)
+    assert after_removal.jobs == ()
+    retired = retire_removed_prospects(data, after_removal)
+    assert {path.name for path in retired} == {"existing", "new_signal"}
+    assert not prospect_exports(data, "new_signal").exists()
+    assert not prospect_exports(data, "existing").exists()
+    assert all((path / AGGREGATE_CSV).is_file() for path in retired)
+    assert retire_removed_prospects(data, after_removal) == []
 
 
 def test_config_rejects_dslx_path_traversal(tmp_path):
@@ -165,14 +230,43 @@ def test_prospect_csv_ranks_the_latest_match_per_ticker_and_caps_results(tmp_pat
     ]
 
 
+def test_aggregate_keeps_market_ranks_and_each_markets_latest_session(tmp_path):
+    root = prospect_exports(tmp_path, COMPRESSION_STRATEGY)
+    nasdaq = root / "nasdaq" / "latest.csv"
+    xetra = root / "xetra" / "latest.csv"
+    for path, ticker, session in (
+        (nasdaq, "AAA", "2026-09-25"), (xetra, "BBB.DE", "2026-09-24"),
+    ):
+        row = {
+            **_row(session, ticker), "scan_scope": path.parent.name,
+            "required_market_date": session,
+        }
+        publish_match_csv(path, [row], latest_per_ticker=True, prospect_limit=20)
+
+    publish_prospect_aggregate(tmp_path, COMPRESSION_STRATEGY)
+    with (root / AGGREGATE_CSV).open(newline="") as file:
+        rows = list(csv.DictReader(file))
+    assert [(row["scan_scope"], row["ticker"], row["rank"], row["required_market_date"]) for row in rows] == [
+        ("nasdaq", "AAA", "1", "2026-09-25"), ("xetra", "BBB.DE", "1", "2026-09-24"),
+    ]
+
+    publish_match_csv(nasdaq, [], latest_per_ticker=True, prospect_limit=20)
+    publish_prospect_aggregate(tmp_path, COMPRESSION_STRATEGY)
+    with (root / AGGREGATE_CSV).open(newline="") as file:
+        assert [row["ticker"] for row in csv.DictReader(file)] == ["BBB.DE"]
+
+
 def test_compression_export_waits_for_completed_session_and_retains_recent_matches(tmp_path, monkeypatch):
     session = "2026-09-25"
     db_path = tmp_path / "market.db"
     data = tmp_path / "data"
     monkeypatch.setattr("ETF_screener.continuous_runner.get_paths", lambda: {"data": {"etf_db": str(db_path)}})
     calls = []
+    config = load_runner_config()
+    config = replace(config, jobs=tuple(job for job in config.jobs if job.file.stem == COMPRESSION_STRATEGY))
+    monkeypatch.setattr(ContinuousRunner, "_load_job_prices", lambda *args, **kwargs: JobPrices(session, {}, 2, 2, 2))
 
-    def scan(self, job, scan_time, *, market_date, prospects):
+    def scan(self, job, scan_time, *, market_date, prospects, prices):
         calls.append((job.scan_scope, market_date))
         assert job.file.name == "ha_compression_breakout.dslx"
         assert prospects
@@ -191,24 +285,82 @@ def test_compression_export_waits_for_completed_session_and_retains_recent_match
         }, rows
 
     monkeypatch.setattr(ContinuousRunner, "_run_job", scan)
-    assert publish_completed_compression(data, "nasdaq") is None
+    assert publish_completed_prospects(data, config, "nasdaq") == {}
     logs = tmp_path / "logs"
     logs.mkdir()
     (logs / "database-refresh-sessions.json").write_text(json.dumps({
         "database": str(db_path), "sessions": {"nasdaq": session, "xetra": "2026-09-24"},
     }))
-    assert publish_completed_compression(data, "nasdaq") == 2
-    path = data / "exports/scans/dslx/nasdaq/latest.csv"
+    assert publish_completed_prospects(data, config, "nasdaq") == {"nasdaq_compression_breakout": 2}
+    path = prospect_exports(data, COMPRESSION_STRATEGY) / "nasdaq/latest.csv"
     with path.open(newline="") as file:
         rows = list(csv.DictReader(file))
     assert [(row["ticker"], row["entry_date"]) for row in rows] == [
         ("AAA", session), ("BBB", "2026-09-24"),
     ]
-    assert publish_completed_compression(data, "nasdaq") is None
-    assert publish_completed_compression(data, "xetra") == 2
-    assert publish_completed_compression(data, "sweden") is None
-    assert publish_completed_compression(data, "xetra") is None
+    assert publish_completed_prospects(data, config, "nasdaq") == {}
+    assert publish_completed_prospects(data, config, "xetra") == {"xetra_compression_breakout": 2}
+    assert publish_completed_prospects(data, config, "sweden") == {}
+    assert publish_completed_prospects(data, config, "xetra") == {}
     assert calls == [("nasdaq", session), ("xetra", "2026-09-24")]
+
+
+def test_live_compression_ranks_each_saved_ticker_before_refresh_completion(tmp_path, monkeypatch):
+    session = date(2026, 9, 25)
+    data = tmp_path / "data"
+    db_path = tmp_path / "market.db"
+    catalogue = tmp_path / "xetra.json"
+    catalogue.write_text(json.dumps(["ONE.DE", "TWO.DE", "STALE.DE", "BLOCKED.DE"]))
+    config = _config(tmp_path)
+    job = DSLXJob("green", config.jobs[0].file, "xetra")
+    other = DSLXJob("headroom", job.file.with_name("ha_compression_breakout_headroom.dslx"), "xetra")
+    config = replace(config, jobs=(job, other))
+    monkeypatch.setattr("ETF_screener.continuous_runner.load_runner_config", lambda: config)
+    monkeypatch.setattr("ETF_screener.continuous_runner.UNIVERSE_FILES", {"xetra": catalogue})
+    monkeypatch.setattr("ETF_screener.continuous_runner._blacklist_tickers", lambda: {"BLOCKED.DE"})
+    monkeypatch.setattr("ETF_screener.continuous_runner.get_paths", lambda: {"data": {"etf_db": str(db_path)}})
+    output = prospect_exports(data, job.file.stem) / "xetra"
+    summary = output / "latest-summary.json"
+
+    def published_tickers():
+        with (output / "latest.csv").open(newline="") as file:
+            return [row["ticker"] for row in csv.DictReader(file)]
+
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    sessions = logs / "database-refresh-sessions.json"
+    sessions.write_text(json.dumps({
+        "database": str(db_path), "sessions": {"xetra": "2026-09-24"},
+    }))
+    with ETFDatabase(db_path=str(db_path)) as db:
+        db.insert_etf_data("STALE.DE", "2026-09-24", 10, 15, 9, 12, 1000)
+        db.insert_etf_data("BLOCKED.DE", session.isoformat(), 10, 15, 9, 12, 1000)
+        live = LiveProspectScan(data, "xetra", session, db)
+        live.ticker_saved("STALE.DE")
+        live.ticker_saved("BLOCKED.DE")
+        assert not summary.exists()
+
+        db.insert_etf_data("ONE.DE", session.isoformat(), 10, 15, 9, 12, 1000)
+        live.ticker_saved("ONE.DE")
+        assert published_tickers() == ["ONE.DE"]
+        assert json.loads(summary.read_text())["refresh_complete"] is False
+        assert (prospect_exports(data, other.file.stem) / AGGREGATE_CSV).is_file()
+        assert publish_completed_prospects(data, config, "xetra") == {}
+
+        resumed = LiveProspectScan(data, "xetra", session, db)
+        resumed.resume(session, datetime.now(timezone.utc) - timedelta(minutes=1))
+        db.insert_etf_data("TWO.DE", session.isoformat(), 10, 15, 9, 12, 1000)
+        resumed.ticker_saved("TWO.DE")
+        assert published_tickers() == ["ONE.DE", "TWO.DE"]
+        assert json.loads(summary.read_text())["fresh_symbols"] == 2
+
+        sessions.write_text(json.dumps({
+            "database": str(db_path), "sessions": {"xetra": session.isoformat()},
+        }))
+        assert publish_completed_prospects(data, config, "xetra") == {"green": 2, "headroom": 0}
+        assert json.loads(summary.read_text())["refresh_complete"] is True
+        live.ticker_saved("ONE.DE")
+        assert published_tickers() == ["ONE.DE", "TWO.DE"]
 
 
 def test_process_lock_rejects_second_live_owner(tmp_path):

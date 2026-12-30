@@ -19,6 +19,61 @@ def _load_worker():
     return module
 
 
+def test_added_nasdaq_ticker_reopens_checked_session(tmp_path, monkeypatch):
+    from ETF_screener import continuous_runner
+
+    worker = _load_worker()
+    spec = importlib.util.spec_from_file_location("add_market_ticker", SCRIPT.with_name("add-market-ticker.py"))
+    register = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(register)
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "logon-refresh.json").write_text((worker.ROOT / "config/logon-refresh.json").read_text())
+    catalogue = config / "nasdaq.json"
+    catalogue.write_text('{"OLD": {"status": "active"}}')
+    stock_list = tmp_path / "nasdaq-stocks-only.json"
+    stock_list.write_text('{"tickers": ["OLD"]}')
+    monkeypatch.setattr(continuous_runner, "NASDAQ_STOCK_LIST", stock_list)
+    monkeypatch.setattr(continuous_runner, "UNIVERSE_FILES", {"nasdaq": catalogue})
+    monkeypatch.setattr(worker, "ROOT", tmp_path)
+    db_path = tmp_path / "data.db"
+    monkeypatch.setattr(worker, "get_paths", lambda: {"data": {"etf_db": str(db_path)}})
+    monkeypatch.setattr(worker, "latest_ready_session", lambda *_: date(2026, 12, 18))
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--complete", "--sources", "nasdaq"])
+    monkeypatch.setenv("ETF_SCREENER_QUEUE_SESSION", "0")
+
+    state_path = tmp_path / "logs/database-refresh-sessions.json"
+    state_path.parent.mkdir()
+    state_path.write_text(json.dumps({
+        "database": str(db_path), "sessions": {"nasdaq": "2026-12-18"},
+    }))
+    calls = []
+
+    class Refresher:
+        def __init__(self, **kwargs):
+            self.db = self
+
+        def refresh_market_data(self, **kwargs):
+            calls.append(kwargs["expected_market_day"])
+            return {"refreshed": 1, "failed": 0, "remaining_tickers": 0}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(worker, "MarketDataRefresher", Refresher)
+    assert worker.main() == 0
+    assert calls == []
+    assert register.add_ticker(tmp_path, "nasdaq", "newco", name="New Company", asset_class="SHARES")
+    assert not register.add_ticker(tmp_path, "nasdaq", "NEWCO", name="", asset_class="SHARES")
+    job = continuous_runner.DSLXJob("compression", tmp_path / "unused.dslx", "nasdaq")
+    assert continuous_runner._job_catalogue_tickers(job, stock_list, prospects=True) == ["OLD", "NEWCO"]
+    assert worker.main() == 0
+    assert calls == [date(2026, 12, 18)]
+    assert json.loads(state_path.read_text())["registered_tickers"] == {"nasdaq": ["NEWCO"]}
+    assert worker.main() == 0
+    assert len(calls) == 1
+
+
 def test_refresh_windows_follow_each_markets_calendar():
     worker = _load_worker()
     early = datetime(2026, 12, 23, 18, 0, tzinfo=timezone.utc)
@@ -30,6 +85,16 @@ def test_refresh_windows_follow_each_markets_calendar():
     assert worker.latest_ready_session("xetra", late) == date(2026, 12, 23)
     assert worker.latest_ready_session("sweden", late) == date(2026, 12, 23)
     assert worker.latest_ready_session("nasdaq", late) == date(2026, 12, 24)
+
+
+def test_norway_and_denmark_refresh_windows_and_exchange_holidays():
+    worker = _load_worker()
+    after_oslo = datetime(2026, 12, 30, 16, 20, tzinfo=timezone.utc)
+    assert worker.latest_ready_session("norway", after_oslo) == date(2026, 12, 30)
+    assert worker.latest_ready_session("denmark", after_oslo) == date(2026, 12, 29)
+    holiday = datetime(2026, 12, 31, 18, 0, tzinfo=timezone.utc)
+    assert worker.latest_ready_session("norway", holiday) == date(2026, 12, 30)
+    assert worker.latest_ready_session("denmark", holiday) == date(2026, 12, 30)
 
 
 def test_manual_intraday_session_only_during_nasdaq_trading():

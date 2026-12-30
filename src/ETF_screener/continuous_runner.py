@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import csv
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 import hashlib
+import io
 import json
 import logging
 import math
@@ -27,6 +29,8 @@ from ETF_screener.database import ETFDatabase
 from ETF_screener.dslx import DSLXProgramInterpreter, DSLXError
 from ETF_screener.kronos_candidates import _eligible_catalogue_entry
 from ETF_screener.kronos_history import lock_kronos_file
+from ETF_screener.latest_prospects import AGGREGATE_CSV, prospect_exports
+from ETF_screener.market_catalogue import inactive_tickers, registered_tickers
 from ETF_screener.market_data_service import MarketDataRefresher
 from ETF_screener.market_sessions import session_on_or_before
 
@@ -40,6 +44,8 @@ UNIVERSE_FILES = {
     "xetra": PROJECT_ROOT / "config" / "xetra.json",
     "nasdaq": PROJECT_ROOT / "config" / "nasdaq.json",
     "sweden": PROJECT_ROOT / "config" / "sweden.json",
+    "norway": PROJECT_ROOT / "config" / "norway.json",
+    "denmark": PROJECT_ROOT / "config" / "denmark.json",
 }
 CSV_COLUMNS = (
     "schema_version",
@@ -84,6 +90,15 @@ class DSLXJob:
 
 
 @dataclass(frozen=True)
+class JobPrices:
+    market_date: str | None
+    fresh: dict[str, pd.DataFrame]
+    catalogue_size: int
+    eligible_count: int
+    loaded_count: int
+
+
+@dataclass(frozen=True)
 class RunnerConfig:
     path: Path
     enabled: bool
@@ -102,6 +117,7 @@ class RunnerConfig:
     log_file: Path | None = None
     log_max_bytes: int = 5_000_000
     log_backup_count: int = 3
+    discover_dslx: bool = False
 
 
 def _utc_now() -> datetime:
@@ -157,6 +173,7 @@ def load_runner_config(path: str | Path = DEFAULT_CONFIG_PATH) -> RunnerConfig:
             "universes",
             "refresh",
             "dslx_jobs",
+            "discover_dslx",
             "outputs",
         },
         label="top-level",
@@ -248,9 +265,12 @@ def load_runner_config(path: str | Path = DEFAULT_CONFIG_PATH) -> RunnerConfig:
     jobs_raw = payload.get("dslx_jobs")
     if not isinstance(jobs_raw, list) or not jobs_raw:
         raise ContinuousRunnerConfigError("dslx_jobs must be a non-empty list")
+    discover_dslx = payload.get("discover_dslx", False)
+    if not isinstance(discover_dslx, bool):
+        raise ContinuousRunnerConfigError("discover_dslx must be true or false")
     jobs: list[DSLXJob] = []
     seen_names: set[str] = set()
-    seen_pairs: set[tuple[Path, str]] = set()
+    seen_pairs: set[tuple[str, str]] = set()
     strategy_root = (PROJECT_ROOT / "strategies" / "dslx").resolve()
     for index, raw_job in enumerate(jobs_raw):
         if not isinstance(raw_job, dict):
@@ -258,16 +278,11 @@ def load_runner_config(path: str | Path = DEFAULT_CONFIG_PATH) -> RunnerConfig:
         _require_keys(raw_job, {"name", "file", "scan_scope"}, label="DSLX job")
         name = str(raw_job.get("name") or "").strip()
         scope = str(raw_job.get("scan_scope") or "").strip().lower()
-        name_key = name.casefold()
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", name):
             raise ContinuousRunnerConfigError(
                 f"DSLX job name must be a safe 1-80 character identifier: {name!r}"
             )
-        if name_key in seen_names:
-            raise ContinuousRunnerConfigError(
-                f"DSLX job names must be non-empty and unique: {name!r}"
-            )
-        if scope not in UNIVERSE_FILES:
+        if scope != "all" and scope not in UNIVERSE_FILES:
             raise ContinuousRunnerConfigError(
                 f"DSLX job {name!r} has unknown scan_scope {scope!r}"
             )
@@ -286,24 +301,53 @@ def load_runner_config(path: str | Path = DEFAULT_CONFIG_PATH) -> RunnerConfig:
             raise ContinuousRunnerConfigError(
                 f"DSLX job {name!r} escapes strategies/dslx"
             ) from exc
+        if strategy_path.suffix.lower() == ".dslx" and discover_dslx and not strategy_path.exists():
+            continue
         if strategy_path.suffix.lower() != ".dslx" or not strategy_path.is_file():
             raise ContinuousRunnerConfigError(
                 f"DSLX job {name!r} file does not exist: {strategy_path}"
             )
-        pair = (strategy_path, scope)
-        if pair in seen_pairs:
-            raise ContinuousRunnerConfigError(
-                f"Duplicate DSLX file/scope job: {strategy_path.name} on {scope}"
-            )
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", strategy_path.stem):
+            raise ContinuousRunnerConfigError(f"Invalid DSLX file name: {strategy_path.name}")
         try:
             DSLXProgramInterpreter(strategy_path.read_text(encoding="utf-8"))
         except (OSError, DSLXError) as exc:
             raise ContinuousRunnerConfigError(
                 f"Invalid DSLX job {name!r}: {exc}"
             ) from exc
-        seen_names.add(name_key)
-        seen_pairs.add(pair)
-        jobs.append(DSLXJob(name=name, file=strategy_path, scan_scope=scope))
+        for market in universes if scope == "all" else (scope,):
+            job_name = f"{market}_{name}" if scope == "all" else name
+            name_key = job_name.casefold()
+            pair = (strategy_path.stem, market)
+            if name_key in seen_names or len(job_name) > 80:
+                raise ContinuousRunnerConfigError(f"Invalid or duplicate DSLX job name: {job_name!r}")
+            if pair in seen_pairs:
+                raise ContinuousRunnerConfigError(
+                    f"Duplicate DSLX file/scope job: {strategy_path.name} on {market}"
+                )
+            seen_names.add(name_key)
+            seen_pairs.add(pair)
+            jobs.append(DSLXJob(name=job_name, file=strategy_path, scan_scope=market))
+
+    if discover_dslx:
+        configured_stems = {job.file.stem.casefold() for job in jobs}
+        for strategy_path in sorted(strategy_root.glob("*.dslx")):
+            stem = strategy_path.stem
+            if stem.casefold() in configured_stems or strategy_path.is_symlink() or not strategy_path.is_file():
+                continue
+            names = [f"{market}_{stem}" for market in universes]
+            if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", stem)
+                    or any(len(name) > 80 or name.casefold() in seen_names for name in names)):
+                LOGGER.warning("Skipping discovered DSLX file with an invalid or conflicting name: %s", strategy_path.name)
+                continue
+            try:
+                DSLXProgramInterpreter(strategy_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, DSLXError) as exc:
+                LOGGER.warning("Skipping invalid discovered DSLX file %s: %s", strategy_path.name, exc)
+                continue
+            configured_stems.add(stem.casefold())
+            seen_names.update(name.casefold() for name in names)
+            jobs.extend(DSLXJob(name, strategy_path, market) for name, market in zip(names, universes))
 
     outputs = payload.get("outputs")
     if not isinstance(outputs, dict):
@@ -373,6 +417,7 @@ def load_runner_config(path: str | Path = DEFAULT_CONFIG_PATH) -> RunnerConfig:
         ),
         log_max_bytes=log_max_bytes,
         log_backup_count=log_backup_count,
+        discover_dslx=discover_dslx,
     )
 
 
@@ -486,6 +531,40 @@ def _latest_frame_date(frame: pd.DataFrame) -> str | None:
     return None if pd.isna(latest) else str(pd.Timestamp(latest).date())
 
 
+def _job_catalogue_path(job: DSLXJob, *, prospects: bool) -> Path:
+    if prospects and job.scan_scope == "nasdaq" and NASDAQ_STOCK_LIST.is_file():
+        return NASDAQ_STOCK_LIST
+    return UNIVERSE_FILES[job.scan_scope]
+
+
+def _job_catalogue_tickers(job: DSLXJob, path: Path, *, prospects: bool) -> list[str]:
+    tickers = _metadata_tickers(
+        path, nasdaq_equities_only=prospects and job.scan_scope == "nasdaq" and path != NASDAQ_STOCK_LIST,
+    )
+    if path == NASDAQ_STOCK_LIST:
+        inactive = inactive_tickers(UNIVERSE_FILES["nasdaq"])
+        tickers = [ticker for ticker in tickers if ticker not in inactive]
+        tickers.extend(_registered_nasdaq_stocks())
+    return list(dict.fromkeys(tickers))
+
+
+def _registered_nasdaq_stocks() -> list[str]:
+    return sorted(
+        ticker for ticker, entry in registered_tickers(UNIVERSE_FILES["nasdaq"]).items()
+        if _eligible_catalogue_entry("nasdaq", entry)
+    )
+
+
+def _catalogue_fingerprint(path: Path) -> str:
+    digest = hashlib.sha256(path.read_bytes())
+    if path == NASDAQ_STOCK_LIST:
+        for ticker in _registered_nasdaq_stocks():
+            digest.update(f"\n{ticker}".encode("utf-8"))
+        for ticker in sorted(inactive_tickers(UNIVERSE_FILES["nasdaq"])):
+            digest.update(f"\ninactive:{ticker}".encode("utf-8"))
+    return digest.hexdigest()
+
+
 def _job_rows(
     *,
     job: DSLXJob,
@@ -523,6 +602,30 @@ def _job_rows(
                 "candles_json": json.dumps(item.get("candles", []), default=str),
             }
         )
+    return rows
+
+
+def _evaluate_job(
+    job: DSLXJob, interpreter: DSLXProgramInterpreter,
+    frames: dict[str, pd.DataFrame], scan_time: str, market_date: str | None,
+    *, prospects: bool, cancel_check: Callable[[], None] | None = None,
+) -> list[dict[str, Any]]:
+    shown = interpreter.run(
+        selected=frames, universes={f"universe.{job.scan_scope}": frames},
+        cancel_check=cancel_check,
+    )
+    rows = _job_rows(
+        job=job, matches=(match for matches in shown.values() for match in matches),
+        scan_time=scan_time, required_market_date=market_date,
+    )
+    if prospects:
+        turnover = {}
+        for ticker in {row["ticker"] for row in rows}:
+            recent = frames[ticker].tail(20)
+            value = float((recent["close"] * recent["volume"]).median())
+            turnover[ticker] = value if len(recent) == 20 and math.isfinite(value) else None
+        for row in rows:
+            row[PROSPECT_TURNOVER] = turnover[row["ticker"]]
     return rows
 
 
@@ -685,18 +788,9 @@ class ContinuousRunner:
                     close()
         return summaries, errors
 
-    def _run_job(
-        self, job: DSLXJob, scan_time: str, *, market_date: str | None = None,
-        prospects: bool = False,
-    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        source = job.file.read_text(encoding="utf-8")
-        nasdaq_equities_only = prospects and job.scan_scope == "nasdaq"
-        catalogue_path = UNIVERSE_FILES[job.scan_scope]
-        if nasdaq_equities_only and NASDAQ_STOCK_LIST.is_file():
-            catalogue_path = NASDAQ_STOCK_LIST
-        catalogue_tickers = _metadata_tickers(
-            catalogue_path, nasdaq_equities_only=nasdaq_equities_only and catalogue_path != NASDAQ_STOCK_LIST,
-        )
+    def _load_job_prices(self, job: DSLXJob, market_date: str | None, *, prospects: bool) -> JobPrices:
+        catalogue = _job_catalogue_path(job, prospects=prospects)
+        catalogue_tickers = _job_catalogue_tickers(job, catalogue, prospects=prospects)
         blacklist = _blacklist_tickers()
         tickers = [
             ticker for ticker in catalogue_tickers if ticker not in blacklist
@@ -713,53 +807,40 @@ class ContinuousRunner:
             else:
                 loaded = database.get_ohlcv_frames(tickers, end_date=required_market_date)
         fresh: dict[str, pd.DataFrame] = {}
-        stale: list[str] = []
         for ticker, frame in loaded.items():
-            if (
-                required_market_date
-                and _latest_frame_date(frame) != required_market_date
-            ):
-                stale.append(ticker)
-            else:
+            if not required_market_date or _latest_frame_date(frame) == required_market_date:
                 fresh[ticker] = frame
+        return JobPrices(required_market_date, fresh, len(catalogue_tickers), len(tickers), len(loaded))
+
+    def _run_job(
+        self, job: DSLXJob, scan_time: str, *, market_date: str | None = None,
+        prospects: bool = False, prices: JobPrices | None = None,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        source = job.file.read_text(encoding="utf-8")
+        if prices is None:
+            prices = self._load_job_prices(job, market_date, prospects=prospects)
 
         def raise_if_cancelled() -> None:
             if self.stop_event.is_set():
                 raise InterruptedError("Runner stop requested")
 
         interpreter = DSLXProgramInterpreter(source)
-        shown = interpreter.run(
-            selected=fresh,
-            universes={f"universe.{job.scan_scope}": fresh},
-            cancel_check=raise_if_cancelled,
+        rows = _evaluate_job(
+            job, interpreter, prices.fresh, scan_time, prices.market_date,
+            prospects=prospects, cancel_check=raise_if_cancelled,
         )
-        matches = [match for match_list in shown.values() for match in match_list]
-        rows = _job_rows(
-            job=job,
-            matches=matches,
-            scan_time=scan_time,
-            required_market_date=required_market_date,
-        )
-        if prospects:
-            turnover = {}
-            for ticker in {row["ticker"] for row in rows}:
-                recent = fresh[ticker].tail(20)
-                value = float((recent["close"] * recent["volume"]).median())
-                turnover[ticker] = value if len(recent) == 20 and math.isfinite(value) else None
-            for row in rows:
-                row[PROSPECT_TURNOVER] = turnover[row["ticker"]]
         result = {
             "job_name": job.name,
             "strategy_file": str(job.file.relative_to(PROJECT_ROOT)).replace("\\", "/"),
             "strategy_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
             "scan_scope": job.scan_scope,
             "scan_time": scan_time,
-            "required_market_date": required_market_date,
-            "catalogue_symbols": len(catalogue_tickers),
-            "host_eligible_symbols": len(tickers),
-            "symbols_with_local_data": len(loaded),
-            "fresh_symbols": len(fresh),
-            "stale_symbols_rejected": len(stale),
+            "required_market_date": prices.market_date,
+            "catalogue_symbols": prices.catalogue_size,
+            "host_eligible_symbols": prices.eligible_count,
+            "symbols_with_local_data": prices.loaded_count,
+            "fresh_symbols": len(prices.fresh),
+            "stale_symbols_rejected": prices.loaded_count - len(prices.fresh),
             "dslx_liquidity_rejected": int(
                 interpreter.last_run_stats.get("liquidity_rejected_symbols", 0)
             ),
@@ -891,62 +972,249 @@ class ContinuousRunner:
         return 0
 
 
-def publish_completed_compression(data: Path, universe: str) -> int | None:
-    """Publish the compression scan for one market's last completed refresh."""
-    sessions_path = data.parent / "logs" / "database-refresh-sessions.json"
-    if not sessions_path.is_file():
-        return None
-    lock_target = data / "continuous" / f"compression-export-{universe}.json"
+class ProspectExport:
+    """Share the ranked prospect files and lock between live and final scans."""
+
+    def __init__(self, data: Path, job: DSLXJob):
+        self.data = data
+        self.strategy = job.file.stem
+        self.csv_path = prospect_exports(data, self.strategy) / job.scan_scope / "latest.csv"
+        self.summary_path = self.csv_path.with_name("latest-summary.json")
+        self.lock_target = data / "continuous" / f"prospect-{self.strategy}-{job.scan_scope}.json"
+        self.lock_target.parent.mkdir(parents=True, exist_ok=True)
+
+    def saved_summary(self) -> dict[str, Any]:
+        if self.csv_path.is_file() and self.summary_path.is_file():
+            return json.loads(self.summary_path.read_text(encoding="utf-8"))
+        return {}
+
+    def publish(
+        self, result: dict[str, Any], rows: list[dict[str, Any]], *,
+        catalogue_sha: str, complete: bool,
+    ) -> int:
+        published = publish_match_csv(
+            self.csv_path, rows, latest_per_ticker=True, prospect_limit=PROSPECT_LIMIT,
+        )
+        _atomic_write_json(self.summary_path, {
+            **result, "ranking": PROSPECT_RANKING, "prospect_limit": PROSPECT_LIMIT,
+            "stock_catalogue_sha256": catalogue_sha, "refresh_complete": complete,
+            "turnover_unit": "local quote currency",
+            "matching_tickers": len({row["ticker"] for row in rows}),
+            "published_matches": len(published),
+        })
+        publish_prospect_aggregate(self.data, self.strategy)
+        return len(published)
+
+
+def publish_prospect_aggregate(data: Path, strategy: str) -> None:
+    """Combine the latest market CSVs while preserving each market's ranks."""
+    root = prospect_exports(data, strategy)
+    if not root.is_dir():
+        return
+    lock_target = data / "continuous" / f"prospect-{strategy}-aggregate.json"
     lock_target.parent.mkdir(parents=True, exist_ok=True)
     with lock_kronos_file(lock_target):
-        sessions = json.loads(sessions_path.read_text(encoding="utf-8"))
-        raw_date = sessions.get("sessions", {}).get(universe)
-        db_path = Path(get_paths()["data"]["etf_db"]).resolve()
-        if not raw_date or not sessions.get("database") or Path(sessions["database"]).resolve() != db_path:
-            return None
-        market_date = session_on_or_before(universe, date.fromisoformat(raw_date)).isoformat()
-        config = load_runner_config()
-        job = next(
-            (job for job in config.jobs
-             if job.scan_scope == universe and job.file.name == "ha_compression_breakout.dslx"),
-            None,
+        output = io.StringIO(newline="")
+        writer = csv.DictWriter(
+            output, fieldnames=("rank", *CSV_COLUMNS, PROSPECT_TURNOVER), lineterminator="\n",
         )
-        if job is None:
-            raise ContinuousRunnerConfigError(f"No {universe} ha_compression_breakout.dslx job is configured")
-        strategy_sha = hashlib.sha256(job.file.read_text(encoding="utf-8").encode("utf-8")).hexdigest()
-        stock_catalogue = (NASDAQ_STOCK_LIST if universe == "nasdaq" and NASDAQ_STOCK_LIST.is_file()
-                           else UNIVERSE_FILES[universe])
-        stock_catalogue_sha = hashlib.sha256(stock_catalogue.read_bytes()).hexdigest()
-        root = data / "exports" / "scans" / "dslx"
-        output = root / universe
-        csv_path = output / "latest.csv"
-        summary_path = output / "latest-summary.json"
-        if csv_path.is_file() and summary_path.is_file():
-            saved = json.loads(summary_path.read_text(encoding="utf-8"))
-            if (saved.get("required_market_date") == market_date
-                    and saved.get("strategy_sha256") == strategy_sha
-                    and saved.get("stock_catalogue_sha256") == stock_catalogue_sha
-                    and saved.get("ranking") == PROSPECT_RANKING
-                    and saved.get("prospect_limit") == PROSPECT_LIMIT):
-                return None
-        result, rows = ContinuousRunner(config)._run_job(
-            job, _iso_now(), market_date=market_date, prospects=True
-        )
-        if not result["fresh_symbols"]:
-            raise RuntimeError(f"No {universe} prices found for completed session {market_date}")
-        published = publish_match_csv(csv_path, rows, latest_per_ticker=True, prospect_limit=PROSPECT_LIMIT)
-        del result["matches"]
-        _atomic_write_json(summary_path, {
-            **result, "ranking": PROSPECT_RANKING, "prospect_limit": PROSPECT_LIMIT,
-            "stock_catalogue_sha256": stock_catalogue_sha,
-            "turnover_unit": "local quote currency",
-            "matching_tickers": len({row["ticker"] for row in rows}), "published_matches": len(published),
-        })
-        legacy = root / "ha_compression_breakout"
-        if universe == "nasdaq" and legacy.is_dir():
-            for path in (csv_path, summary_path):
-                _atomic_write_text(legacy / path.name, path.read_text(encoding="utf-8"))
-        return len(published)
+        writer.writeheader()
+        has_export = False
+        for market in sorted(UNIVERSE_FILES):
+            try:
+                source = (root / market / "latest.csv").open(encoding="utf-8", newline="")
+            except FileNotFoundError:
+                continue
+            with source:
+                writer.writerows(csv.DictReader(source))
+            has_export = True
+        target = root / AGGREGATE_CSV
+        if has_export:
+            content = output.getvalue()
+            if not target.is_file() or target.read_text(encoding="utf-8") != content:
+                _atomic_write_text(target, content)
+
+
+def retire_removed_prospects(data: Path, config: RunnerConfig) -> list[Path]:
+    """Archive published scans for strategies removed from the active catalogue."""
+    if not config.discover_dslx:
+        return []
+    strategy_root = PROJECT_ROOT / "strategies" / "dslx"
+    active = {job.file.stem.casefold() for job in config.jobs}
+    active.update(file.stem.casefold() for file in strategy_root.rglob("*.dslx"))
+    retired = []
+    for folder in sorted(prospect_exports(data, "").glob("*")):
+        strategy = folder.name
+        if (strategy.casefold() in active or folder.is_symlink()
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", strategy)
+                or not any((folder / market / "latest.csv").is_file() for market in UNIVERSE_FILES)):
+            continue
+        lock_dir = data / "continuous"
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        with ExitStack() as locks:
+            for market in sorted(UNIVERSE_FILES):
+                locks.enter_context(lock_kronos_file(lock_dir / f"prospect-{strategy}-{market}.json"))
+            locks.enter_context(lock_kronos_file(lock_dir / f"prospect-{strategy}-aggregate.json"))
+            if not folder.is_dir() or any(
+                file.stem.casefold() == strategy.casefold() for file in strategy_root.rglob("*.dslx")
+            ):
+                continue
+            stamp = _utc_now().strftime("%Y%m%dT%H%M%S_%fZ")
+            destination = lock_dir / "retired-dslx" / stamp / strategy
+            destination.parent.mkdir(parents=True)
+            folder.rename(destination)
+            retired.append(destination)
+    return retired
+
+
+class LiveStrategyScan:
+    """Keep one strategy's matches and coverage during a market refresh."""
+
+    def __init__(self, data: Path, job: DSLXJob):
+        self.export = ProspectExport(data, job)
+        self.job = job
+        source = job.file.read_text(encoding="utf-8")
+        self.strategy_sha = hashlib.sha256(source.encode("utf-8")).hexdigest()
+        self.interpreter = DSLXProgramInterpreter(source)
+        self.scanned: dict[str, tuple[list[dict[str, Any]], dict[str, int]]] = {}
+
+    def update(self, frames: dict[str, pd.DataFrame], market: "LiveProspectScan") -> None:
+        if not self.job.file.is_file():
+            return
+        scan_time = _iso_now()
+        for ticker, frame in frames.items():
+            rows = _evaluate_job(
+                self.job, self.interpreter, {ticker: frame}, scan_time, market.market_date,
+                prospects=True,
+            )
+            self.scanned[ticker] = (rows, self.interpreter.last_run_stats.copy())
+        with lock_kronos_file(self.export.lock_target):
+            if not self.job.file.is_file():
+                return
+            saved = self.export.saved_summary()
+            saved_date = saved.get("required_market_date") or ""
+            if saved_date > market.market_date or (
+                saved_date == market.market_date and saved.get("refresh_complete", True)
+                and saved.get("stock_catalogue_sha256") == market.catalogue_sha
+                and saved.get("strategy_sha256") == self.strategy_sha
+            ):
+                return
+            rows = [row for ticker_rows, _ in self.scanned.values() for row in ticker_rows]
+            self.export.publish({
+                "job_name": self.job.name,
+                "strategy_file": self.job.file.relative_to(PROJECT_ROOT).as_posix(),
+                "strategy_sha256": self.strategy_sha,
+                "scan_scope": self.job.scan_scope,
+                "scan_time": scan_time,
+                "required_market_date": market.market_date,
+                "catalogue_symbols": market.catalogue_size,
+                "host_eligible_symbols": len(market.eligible),
+                "fresh_symbols": len(self.scanned),
+                "dslx_liquidity_rejected": sum(
+                    stats.get("liquidity_rejected_symbols", 0) for _, stats in self.scanned.values()
+                ),
+                "strategy_evaluated": sum(
+                    stats.get("evaluated_symbols", 0) for _, stats in self.scanned.values()
+                ),
+            }, rows, catalogue_sha=market.catalogue_sha, complete=False)
+
+
+class LiveProspectScan:
+    """Screen the configured strategies using one read of each saved price history."""
+
+    def __init__(self, data: Path, universe: str, session: date, database: ETFDatabase):
+        self.market_date = session.isoformat()
+        self.database = database
+        jobs = [job for job in load_runner_config().jobs if job.scan_scope == universe]
+        self.scans = [LiveStrategyScan(data, job) for job in jobs]
+        self.eligible: set[str] = set()
+        if jobs:
+            catalogue = _job_catalogue_path(jobs[0], prospects=True)
+            tickers = _job_catalogue_tickers(jobs[0], catalogue, prospects=True)
+            self.catalogue_sha = _catalogue_fingerprint(catalogue)
+            self.catalogue_size = len(tickers)
+            self.eligible = set(tickers) - _blacklist_tickers()
+
+    def resume(self, session: date, ready_cutoff: datetime) -> None:
+        if not self.eligible:
+            return
+        cutoff = ready_cutoff.astimezone(timezone.utc).replace(tzinfo=None)
+        written = self.database.get_session_write_times(session)
+        self._scan([
+            ticker for ticker in self.eligible.intersection(written)
+            if datetime.fromisoformat(written[ticker]) >= cutoff
+        ])
+
+    def ticker_saved(self, ticker: str) -> None:
+        if ticker in self.eligible:
+            self._scan([ticker])
+
+    def _scan(self, tickers: list[str]) -> None:
+        if not tickers:
+            return
+        loaded = self.database.get_ohlcv_frames(tickers, end_date=self.market_date)
+        fresh = {ticker: frame for ticker, frame in loaded.items() if _latest_frame_date(frame) == self.market_date}
+        if not fresh:
+            return
+        for scan in self.scans:
+            try:
+                scan.update(fresh, self)
+            except Exception:
+                LOGGER.exception("Live DSLX scan failed for %s", scan.job.name)
+
+
+def publish_completed_prospects(data: Path, config: RunnerConfig, universe: str) -> dict[str, int | str]:
+    """Publish any missing or changed strategy scans for the last completed session."""
+    sessions_path = data.parent / "logs" / "database-refresh-sessions.json"
+    jobs = [job for job in config.jobs if job.scan_scope == universe]
+    if not jobs or not sessions_path.is_file():
+        return {}
+    sessions = json.loads(sessions_path.read_text(encoding="utf-8"))
+    raw_date = sessions.get("sessions", {}).get(universe)
+    db_path = Path(get_paths()["data"]["etf_db"]).resolve()
+    if not raw_date or not sessions.get("database") or Path(sessions["database"]).resolve() != db_path:
+        return {}
+    checked_registrations = set(sessions.get("registered_tickers", sessions.get("manual_tickers", {})).get(universe, []))
+    if set(registered_tickers(UNIVERSE_FILES[universe])) != checked_registrations:
+        return {}
+    market_date = session_on_or_before(universe, date.fromisoformat(raw_date)).isoformat()
+    catalogue = _job_catalogue_path(jobs[0], prospects=True)
+    catalogue_sha = _catalogue_fingerprint(catalogue)
+    runner = ContinuousRunner(config)
+    prices = None
+    results: dict[str, int | str] = {}
+    for job in jobs:
+        export = ProspectExport(data, job)
+        try:
+            with lock_kronos_file(export.lock_target):
+                saved = export.saved_summary()
+                saved_date = saved.get("required_market_date") or ""
+                if saved_date > market_date:
+                    continue
+                strategy_sha = hashlib.sha256(job.file.read_text(encoding="utf-8").encode("utf-8")).hexdigest()
+                if (saved_date == market_date
+                        and saved.get("refresh_complete", True)
+                        and saved.get("strategy_sha256") == strategy_sha
+                        and saved.get("stock_catalogue_sha256") == catalogue_sha
+                        and saved.get("ranking") == PROSPECT_RANKING
+                        and saved.get("prospect_limit") == PROSPECT_LIMIT):
+                    continue
+                if prices is None:
+                    prices = runner._load_job_prices(job, market_date, prospects=True)
+                result, rows = runner._run_job(
+                    job, _iso_now(), market_date=market_date, prospects=True, prices=prices,
+                )
+                if not job.file.is_file():
+                    continue
+                if _catalogue_fingerprint(catalogue) != catalogue_sha:
+                    break
+                if not result["fresh_symbols"]:
+                    raise RuntimeError(f"No {universe} prices found for completed session {market_date}")
+                del result["matches"]
+                results[job.name] = export.publish(result, rows, catalogue_sha=catalogue_sha, complete=True)
+        except (OSError, RuntimeError, ValueError) as exc:
+            results[job.name] = str(exc)
+    return results
 
 
 def _install_signal_handlers(stop_event: threading.Event) -> None:

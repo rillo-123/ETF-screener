@@ -16,19 +16,22 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from ETF_screener.config_loader import get_paths
+from ETF_screener.market_catalogue import registered_tickers
 from ETF_screener.market_data_service import MarketDataRefresher
 from ETF_screener.market_sessions import session_on_or_before
 from ETF_screener.storage_probe import verify_external_storage
 from ETF_screener.yfinance_fetcher import YFinanceFetcher
 
 
-SOURCES = ("xetra", "sweden", "nasdaq")
+SOURCES = ("xetra", "sweden", "nasdaq", "norway", "denmark")
 ROOT = Path(__file__).resolve().parents[1]
 ES_CONTINUOUS = 0x80000000
 ES_SYSTEM_REQUIRED = 0x00000001
 MARKET_READY = {
     "xetra": ("Europe/Berlin", time(18, 15)),
     "sweden": ("Europe/Stockholm", time(18, 15)),
+    "norway": ("Europe/Oslo", time(17, 15)),
+    "denmark": ("Europe/Copenhagen", time(17, 45)),
     "nasdaq": ("America/New_York", time(16, 45)),
 }
 PROBE_TIMEOUT_SECONDS = 90
@@ -98,6 +101,14 @@ def main(*, sleep_prevented: bool | None = None) -> int:
         "--progress-events", action="store_true",
         help="Print structured progress events for an interactive launcher.",
     )
+    parser.add_argument(
+        "--stream-dslx", action="store_true",
+        help="Update DSLX prospects as eligible session bars are saved.",
+    )
+    parser.add_argument(
+        "--discover-listings", action="store_true",
+        help="Check exchange listing feeds before planning the price refresh.",
+    )
     args = parser.parse_args()
     if args.probe and args.wait_ready:
         parser.error("--probe and --wait-ready cannot be combined")
@@ -110,6 +121,7 @@ def main(*, sleep_prevented: bool | None = None) -> int:
         return 5
     db_key = str(Path(db_path).resolve())
     state_path = ROOT / "logs/database-refresh-sessions.json"
+    checked_registrations: dict[str, list[str]] = {}
     try:
         state = json.loads(state_path.read_text(encoding="utf-8"))
         checked = {}
@@ -119,6 +131,7 @@ def main(*, sleep_prevented: bool | None = None) -> int:
                     checked[source] = session_on_or_before(
                         source, date.fromisoformat(marker)
                     ).isoformat()
+            checked_registrations = state.get("registered_tickers", state.get("manual_tickers", {}))
     except (FileNotFoundError, ValueError, KeyError, TypeError):
         checked = {}
 
@@ -167,9 +180,18 @@ def main(*, sleep_prevented: bool | None = None) -> int:
         intraday_session = manual_intraday_session(now, sessions["nasdaq"])
         if intraday_session is not None:
             sessions["nasdaq"] = intraday_session
+    if args.discover_listings:
+        from ETF_screener.listing_discovery import discover_listings
+
+        discover_listings(ROOT, sources, now)
+    registered_symbols = {
+        source: sorted(registered_tickers(ROOT / "config" / f"{source}.json"))
+        for source in sources
+    }
     due = [
         source for source, session in sessions.items()
         if args.manual or checked.get(source) != session.isoformat()
+        or checked_registrations.get(source, []) != registered_symbols[source]
     ]
     if not due:
         if not args.idle:
@@ -274,6 +296,7 @@ def main(*, sleep_prevented: bool | None = None) -> int:
     storage_disconnected = False
     cancel_event = threading.Event()
     last_progress_phase: str | None = None
+    live_scan = None
 
     def report_progress(event: dict) -> None:
         nonlocal last_progress_phase
@@ -305,6 +328,11 @@ def main(*, sleep_prevented: bool | None = None) -> int:
         no_data_streak = 0
         if os.getenv("ETF_SCREENER_EMIT_TICKER_EVENTS") == "1":
             refreshed_tickers.append(symbol)
+        if live_scan is not None:
+            try:
+                live_scan.ticker_saved(symbol)
+            except Exception as exc:
+                print(f"{source} live DSLX failed for {symbol}: {exc}", file=sys.stderr, flush=True)
         if successes % interval == 0:
             timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
             entries.append(
@@ -372,6 +400,7 @@ def main(*, sleep_prevented: bool | None = None) -> int:
         reported_failures = 0
         unexpected_failures = 0
         refresher = None
+        live_scan = None
         try:
             session = sessions[source]
             market_zone, market_ready_time = MARKET_READY[source]
@@ -397,6 +426,14 @@ def main(*, sleep_prevented: bool | None = None) -> int:
             refresher = MarketDataRefresher(
                 db_path=db_path, etfs_file=f"config/{source}.json"
             )
+            if args.stream_dslx and not (source == "nasdaq" and intraday_session is not None):
+                from ETF_screener.continuous_runner import LiveProspectScan
+
+                try:
+                    live_scan = LiveProspectScan(ROOT / "data", source, session, refresher.db)
+                    live_scan.resume(session, ready_cutoff)
+                except Exception as exc:
+                    print(f"{source} live DSLX setup failed: {exc}", file=sys.stderr, flush=True)
             result = refresher.refresh_market_data(
                 depth=180,
                 stale_after_days=0,
@@ -442,17 +479,22 @@ def main(*, sleep_prevented: bool | None = None) -> int:
                         flush=True,
                     )
             if completed and os.getenv("ETF_SCREENER_QUEUE_SESSION") == "1":
-                from server_kronos_queue import enqueue_session
+                from server_kronos_queue import SOURCES as kronos_sources, enqueue_session
 
-                # Recover earlier partial passes, even after a crash before notification.
-                written = refresher.db.get_session_write_times(session)
-                tracked = refresher._load_tracked_tickers()
-                enqueue_session(source, session.isoformat(), set(tracked).intersection(written))
+                if source in kronos_sources:
+                    # Recover earlier partial passes, even after a crash before notification.
+                    written = refresher.db.get_session_write_times(session)
+                    tracked = refresher._load_tracked_tickers()
+                    enqueue_session(source, session.isoformat(), set(tracked).intersection(written))
             if not args.manual and completed:
                 checked[source] = session.isoformat()
+                checked_registrations[source] = registered_symbols[source]
                 temporary_state = state_path.with_suffix(".tmp")
                 temporary_state.write_text(
-                    json.dumps({"database": db_key, "sessions": checked}, indent=2) + "\n",
+                    json.dumps({
+                        "database": db_key, "sessions": checked,
+                        "registered_tickers": checked_registrations,
+                    }, indent=2) + "\n",
                     encoding="utf-8",
                 )
                 temporary_state.replace(state_path)

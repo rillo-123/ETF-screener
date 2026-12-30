@@ -10,7 +10,9 @@
   "universes": [
     "xetra",
     "sweden",
-    "nasdaq"
+    "nasdaq",
+    "norway",
+    "denmark"
   ],
   "refresh": {
     "depth": 180,
@@ -34,6 +36,16 @@
       "name": "sweden_compression_breakout",
       "file": "ha_compression_breakout.dslx",
       "scan_scope": "sweden"
+    },
+    {
+      "name": "norway_compression_breakout",
+      "file": "ha_compression_breakout.dslx",
+      "scan_scope": "norway"
+    },
+    {
+      "name": "denmark_compression_breakout",
+      "file": "ha_compression_breakout.dslx",
+      "scan_scope": "denmark"
     }
   ],
   "outputs": {
@@ -45,5 +57,6 @@
     "log_file": "logs/continuous-runner.log",
     "log_max_bytes": 5000000,
     "log_backup_count": 3
-  }
+  },
+  "discover_dslx": true
 }

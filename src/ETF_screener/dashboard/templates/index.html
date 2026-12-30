@@ -298,7 +298,9 @@
       box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.15);
     }
 
-    .scan-source-btn.is-active[data-scope="sweden"] {
+    .scan-source-btn.is-active[data-scope="sweden"],
+    .scan-source-btn.is-active[data-scope="norway"],
+    .scan-source-btn.is-active[data-scope="denmark"] {
       border-color: rgba(74, 222, 128, 0.7);
       background: linear-gradient(180deg, rgba(20, 83, 45, 0.95), rgba(21, 128, 61, 0.92));
       color: #f0fdf4;
@@ -916,6 +918,8 @@
             <button type="button" id="scan-source-xetra" class="scan-source-btn" data-scope="xetra" onclick="setScanSource('xetra')">Xetra</button>
             <button type="button" id="scan-source-nasdaq" class="scan-source-btn" data-scope="nasdaq" onclick="setScanSource('nasdaq')">Nasdaq</button>
             <button type="button" id="scan-source-sweden" class="scan-source-btn" data-scope="sweden" onclick="setScanSource('sweden')">Sweden</button>
+            <button type="button" id="scan-source-norway" class="scan-source-btn" data-scope="norway" onclick="setScanSource('norway')">Norway</button>
+            <button type="button" id="scan-source-denmark" class="scan-source-btn" data-scope="denmark" onclick="setScanSource('denmark')">Denmark</button>
             <button type="button" id="scan-source-all" class="scan-source-btn" data-scope="all" onclick="setScanSource('all')">All Markets</button>
             <button type="button" id="scan-source-list" class="scan-source-btn" data-scope="list" onclick="setScanSource('list')">List</button>
           </div>
@@ -2109,6 +2113,10 @@ matches.show()</textarea>
           style="border-radius:999px;border:1px solid rgba(148,163,184,0.35);background:#1e293b;color:#e2e8f0;font-weight:700;padding:0.45rem 0.85rem">Nasdaq</button>
         <button type="button" data-list-exchange="sweden" onclick="setListBuilderExchange('sweden')"
           style="border-radius:999px;border:1px solid rgba(148,163,184,0.35);background:#1e293b;color:#e2e8f0;font-weight:700;padding:0.45rem 0.85rem">Sweden</button>
+        <button type="button" data-list-exchange="norway" onclick="setListBuilderExchange('norway')"
+          style="border-radius:999px;border:1px solid rgba(148,163,184,0.35);background:#1e293b;color:#e2e8f0;font-weight:700;padding:0.45rem 0.85rem">Norway</button>
+        <button type="button" data-list-exchange="denmark" onclick="setListBuilderExchange('denmark')"
+          style="border-radius:999px;border:1px solid rgba(148,163,184,0.35);background:#1e293b;color:#e2e8f0;font-weight:700;padding:0.45rem 0.85rem">Denmark</button>
         <button id="list-modal-selected-only-btn" type="button" onclick="toggleListBuilderSelectedOnly()"
           style="border-radius:999px;border:1px solid rgba(96,165,250,0.4);background:#0f172a;color:#bfdbfe;font-weight:700;padding:0.45rem 0.85rem">Selected Only</button>
         <div style="flex-basis:100%;height:0"></div>
