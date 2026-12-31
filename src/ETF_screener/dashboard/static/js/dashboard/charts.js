@@ -1,80 +1,44 @@
 // Dashboard charts. See README.md in static/js/dashboard for the feature map.
 
 const RANGE_PRESETS = [
-  { days: 21, label: "1M", buttonId: "range-btn-1m" },
-  { days: 63, label: "3M", buttonId: "range-btn-3m" },
-  { days: 126, label: "6M", buttonId: "range-btn-6m" },
-  { days: 365, label: "1Y", buttonId: "range-btn-1y" },
-  { days: 365 * 2, label: "2Y", buttonId: "range-btn-2y" },
-  { days: 365 * 3, label: "3Y", buttonId: "range-btn-3y" },
+  { days: 90, label: "3M", buttonId: "range-btn-3m" },
+  { days: 30, label: "1M", buttonId: "range-btn-1m" },
+  { days: 7, label: "1W", buttonId: "range-btn-1w" },
+  { days: 1, label: "1D", buttonId: "range-btn-1d" },
 ];
-const LAST_CHART_RANGE_KEY = "etf-discovery:last-chart-range-days";
 const LAST_CHART_TA_PARAMS_KEY = "etf-discovery:last-chart-ta-params";
-
-function readSavedChartRangeDays() {
-  try {
-    const raw = localStorage.getItem(LAST_CHART_RANGE_KEY);
-    const value = Number(raw);
-    return Number.isFinite(value) && value > 0 ? Math.floor(value) : null;
-  } catch (err) {
-    return null;
-  }
-}
-
-function saveChartRangeDays(days) {
-  try {
-    localStorage.setItem(LAST_CHART_RANGE_KEY, String(Math.floor(days)));
-  } catch (err) {
-    // Ignore storage failures in privacy-restricted environments.
-  }
-}
-
-function getRangeButton(days) {
-  const preset = RANGE_PRESETS.find((item) => item.days === days);
-  return preset ? document.getElementById(preset.buttonId) : null;
-}
-
-function getRangeLabel(days) {
-  const preset = RANGE_PRESETS.find((item) => item.days === days);
-  if (preset) return preset.label;
-  if (days === FIXED_CHART_WINDOW_DAYS) return `${days}D`;
-  if (days >= 365) return `${Math.round(days / 365)}Y`;
-  if (days >= 30) return `${Math.round(days / 30)}M`;
-  return `${days}D`;
-}
+let chartViewportDays = null;
+let chartDslxStrategy = "";
+let chartLoadId = 0;
 
 function updateRangeChrome() {
   const label = document.getElementById("chart-range-label");
   if (label) {
-    label.textContent = `${getRangeLabel(currentDays)} chart`;
+    const preset = RANGE_PRESETS.find(({ days }) => days === chartViewportDays);
+    label.textContent = `${preset?.label || `${currentDays}D`} chart`;
   }
 
-  const universeReady = tickerUniverseExplicitlyChosen;
-  const universeReason = universeReady ? "" : "Choose a ticker universe first";
-
-  RANGE_PRESETS.forEach((preset) => {
-    const days = preset.days;
-    const button = getRangeButton(days);
-    if (!button) {
-      return;
-    }
-    const active = currentDays === days;
-    if (!button.dataset.baseClass) {
-      button.dataset.baseClass = button.className;
-    }
-    if (!button.dataset.baseTitle) {
-      button.dataset.baseTitle = button.title || "";
-    }
-    button.className = button.dataset.baseClass;
-    button.style.backgroundColor = active ? "#4f46e5" : "";
-    button.style.borderColor = active ? "#818cf8" : "";
-    button.style.boxShadow = active ? "0 0 0 2px rgba(165, 180, 252, 0.38)" : "";
-    button.style.transform = active ? "translateY(-1px)" : "";
-    button.setAttribute("aria-pressed", active ? "true" : "false");
-    button.dataset.active = active ? "true" : "false";
-    button.disabled = !universeReady;
-    button.title = universeReady ? button.dataset.baseTitle || "" : universeReason;
+  RANGE_PRESETS.forEach(({ days, buttonId }) => {
+    const button = document.getElementById(buttonId);
+    if (button) button.setAttribute("aria-pressed", String(chartViewportDays === days));
   });
+}
+
+function applyChartViewport(chart) {
+  const candles = chart?.data?.find(({ type }) => type === "candlestick" || type === "ohlc");
+  const latestDay = Date.parse(String(candles?.x?.at(-1) || "").slice(0, 10));
+  if (!chartViewportDays || !Number.isFinite(latestDay)) return;
+
+  const dayMs = 86400000;
+  const end = latestDay + dayMs / 2;
+  const range = [new Date(end - chartViewportDays * dayMs).toISOString(), new Date(end).toISOString()];
+  const update = {};
+  Object.keys(chart.layout).filter((key) => /^xaxis\d*$/.test(key)).forEach((key) => {
+    update[`${key}.range`] = range;
+    update[`${key}.autorange`] = false;
+    update[`${key}.tickformat`] = "%b %d";
+  });
+  return Plotly.relayout(chart, update);
 }
 
 function getChartEmaCandidatePeriods(filters = screenFilters) {
@@ -144,7 +108,7 @@ function renderEmaOverlayControls(filters = screenFilters) {
       const next = getChartEmaVisibility();
       next[visibilityKey] = checkbox.checked;
       writeStickyValue(EMA_OVERLAY_VISIBILITY_KEY, JSON.stringify(next));
-      if (currentTicker) loadChart(currentTicker);
+      reloadCurrentChart();
     });
     label.appendChild(checkbox);
     const text = document.createElement("span");
@@ -272,9 +236,11 @@ function restoreChartTAParameters() {
 function applyChartTAParameters() {
   saveChartTAParameters(getChartTAParameters());
   setChartTAParametersApplied();
-  if (currentTicker) {
-    loadChart(currentTicker);
-  }
+  reloadCurrentChart();
+}
+
+function reloadCurrentChart() {
+  if (currentTicker) void loadChart(currentTicker, "", { dslxStrategy: chartDslxStrategy });
 }
 
 function scheduleChartTriggerRefresh() {
@@ -286,7 +252,7 @@ function scheduleChartTriggerRefresh() {
   }
   chartTriggerRefreshTimer = setTimeout(() => {
     chartTriggerRefreshTimer = null;
-    loadChart(currentTicker);
+    reloadCurrentChart();
   }, 250);
 }
 
@@ -314,9 +280,75 @@ function convertCandlesToHeikinAshi(trace) {
   };
 }
 
-async function loadChart(ticker, strategyOverride = "") {
+function readPlotlyVolume(values) {
+  if (Array.isArray(values)) return values;
+  // Plotly can serialize NumPy columns as little-endian, base64-encoded arrays.
+  const formats = {
+    i1: [1, "getInt8"], u1: [1, "getUint8"],
+    i2: [2, "getInt16"], u2: [2, "getUint16"],
+    i4: [4, "getInt32"], u4: [4, "getUint32"],
+    f4: [4, "getFloat32"], f8: [8, "getFloat64"],
+  };
+  if (!values?.bdata || !Object.hasOwn(formats, values.dtype)) return [];
+  const [size, read] = formats[values.dtype];
+  const bytes = Uint8Array.from(atob(values.bdata), (character) => character.charCodeAt(0));
+  const view = new DataView(bytes.buffer);
+  return Array.from({ length: bytes.length / size }, (_, index) => view[read](index * size, true));
+}
+
+function addDslxVolumeOverlays(figure, source) {
+  const volume = figure.data.find((trace) => trace.type === "bar" && trace.name === "Volume");
+  const values = readPlotlyVolume(volume?.y).map((value) => Number.isFinite(value) ? value : null);
+  if (!values.length) return;
+
+  const indicators = new Map();
+  const calls = source.matchAll(/\b(volume_ema|ema|sma)\s*\(\s*(?:(['"])volume\2\s*,\s*)?(\d+(?:_\d{3})*)\s*\)/gi);
+  for (const [, call, volumeSource, digits] of calls) {
+    const method = call.toLowerCase();
+    if (method !== "volume_ema" && !volumeSource) continue;
+    const period = Number(digits.replaceAll("_", ""));
+    if (period < 1 || period > values.length) continue;
+    const average = method === "sma" ? "SMA" : "EMA";
+    indicators.set(`Volume ${average} ${period}`, { average, period });
+  }
+
+  const colors = ["#7c3aed", "#0369a1", "#b45309", "#0f766e"];
+  let colorIndex = 0;
+  for (const [name, { average, period }] of indicators) {
+    let ema = null;
+    let weight = 1;
+    let observations = 0;
+    const alpha = 2 / (period + 1);
+    const y = values.map((value, index) => {
+      if (average === "SMA") {
+        if (index + 1 < period) return null;
+        const window = values.slice(index + 1 - period, index + 1);
+        return window.includes(null) ? null : window.reduce((sum, item) => sum + item, 0) / period;
+      }
+      if (ema !== null) weight *= 1 - alpha;
+      if (value !== null) {
+        ema = ema === null ? value : (weight * ema + alpha * value) / (weight + alpha);
+        weight = 1;
+        observations++;
+      }
+      return observations >= period ? ema : null;
+    });
+    if (y.every((value) => value === null)) continue;
+    figure.data.push({
+      type: "scatter", mode: "lines", name, x: volume.x, y,
+      xaxis: volume.xaxis, yaxis: volume.yaxis,
+      line: { color: colors[colorIndex % colors.length], width: 2 },
+      connectgaps: false,
+    });
+    colorIndex++;
+  }
+}
+
+async function loadChart(ticker, strategyOverride = "", { dslxStrategy = "" } = {}) {
   console.log("loadChart starting for", ticker);
+  const loadId = ++chartLoadId;
   currentTicker = ticker;
+  chartDslxStrategy = dslxStrategy;
   storeTickerSelection(ticker);
   // Set the label dynamically after fetching chart data
 
@@ -330,27 +362,36 @@ async function loadChart(ticker, strategyOverride = "") {
             <div class="flex flex-col items-center justify-center h-full">
                 <div class="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600 mb-4"></div>
                 <div id="loading-status" class="text-indigo-600 font-medium text-sm animate-pulse uppercase tracking-widest text-center">
-                    Fetching live data for ${ticker}...
+                    Fetching live data for ${escapeHtml(ticker)}...
                 </div>
             </div>
         `;
 
 
   try {
-  const strategySelect = document.getElementById("strategy-select");
-  const preferredStrategy = String(strategyOverride || "").trim();
-  const strategyName = preferredStrategy
-    || ((strategySelect && strategySelect.value) ? strategySelect.value : currentStrategy);
-  if (preferredStrategy) {
-    syncStrategySelections(preferredStrategy, { syncBacktestCheckboxes: false });
-    currentStrategy = preferredStrategy;
-  }
+    const strategySelect = document.getElementById("strategy-select");
+    const preferredStrategy = String(strategyOverride || "").trim();
+    const strategyName = dslxStrategy || preferredStrategy || strategySelect?.value || currentStrategy;
+    if (preferredStrategy) {
+      syncStrategySelections(preferredStrategy, { syncBacktestCheckboxes: false });
+      currentStrategy = preferredStrategy;
+    }
     const taParams = getChartTAParameters();
+    let savedDslx = "";
+    if (dslxStrategy) {
+      const saved = await fetch(`/api/dslx-strategy/${encodeURIComponent(dslxStrategy)}`, { cache: "no-store" });
+      if (!saved.ok) throw new Error(`Could not load ${dslxStrategy}.dslx`);
+      const { content } = await saved.json();
+      if (loadId !== chartLoadId) return;
+      savedDslx = content.replace(/("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(?:\/\/|#)[^\n]*/g, (_, quoted) => quoted || "");
+      const candleMode = savedDslx.match(/\bcandles\s+timeframe\s+['"]1d['"]\s+as\s+(regular|heikin_ashi)\b/i);
+      if (candleMode) taParams.candle_mode = candleMode[1].toLowerCase();
+    }
     const chartQuery = new URLSearchParams({ days: String(currentDays), ...taParams });
     chartQuery.set("ema_relationship_enabled", screenFilters.ema_relationship_enabled ? "true" : "false");
     chartQuery.set("ema_relationship_fast", String(screenFilters.ema_relationship_fast));
     chartQuery.set("ema_relationship_slow", String(screenFilters.ema_relationship_slow));
-    chartQuery.set("supertrend_event_enabled", screenFilters.supertrend_event_enabled ? "true" : "false");
+    chartQuery.set("supertrend_event_enabled", !dslxStrategy && screenFilters.supertrend_event_enabled ? "true" : "false");
     chartQuery.set("ema_slope_period_1", String(screenFilters.ema_slope_period_1));
     chartQuery.set("ema_slope_period_2", String(screenFilters.ema_slope_period_2));
     chartQuery.set("ema_slope_period_3", String(screenFilters.ema_slope_period_3));
@@ -359,17 +400,20 @@ async function loadChart(ticker, strategyOverride = "") {
     if (strategyName) {
       chartQuery.set("strategy", strategyName);
     }
-    const activeDsl = String(document.getElementById("screen-dsl-editor")?.value || "").trim();
+    const activeDsl = dslxStrategy ? "" : String(document.getElementById("screen-dsl-editor")?.value || "").trim();
     if (activeDsl) {
       chartQuery.set("dsl_content", activeDsl);
+    }
+    if (dslxStrategy || activeDsl) {
       // DSL charts derive overlays from the script, not legacy controls.
       chartQuery.set("ema_overlay_periods", "[]");
       chartQuery.set("ema_overlay_specs", "[]");
     }
-    const url = `/api/chart/${ticker}?${chartQuery.toString()}`;
+    const url = `/api/chart/${encodeURIComponent(ticker)}?${chartQuery.toString()}`;
     console.info("loadChart request URL", url);
     const resp = await fetch(url);
     const responseData = await resp.json();
+    if (loadId !== chartLoadId) return;
     console.info("loadChart response status", resp.status);
 
     if (!resp.ok) throw new Error(responseData.detail || "Server error");
@@ -404,6 +448,7 @@ async function loadChart(ticker, strategyOverride = "") {
     if (!figData.data || figData.data.length === 0) {
       throw new Error("No chart traces returned by server.");
     }
+    if (savedDslx) addDslxVolumeOverlays(figData, savedDslx);
 
     // Reset responsive layout
     figData.layout.autosize = true;
@@ -414,6 +459,15 @@ async function loadChart(ticker, strategyOverride = "") {
     }
     figData.layout.paper_bgcolor = "#ffffff";
     figData.layout.plot_bgcolor = "#ffffff";
+    figData.layout.legend = {
+      ...figData.layout.legend,
+      orientation: "h",
+      x: 0,
+      xanchor: "left",
+      y: 1.02,
+      yanchor: "bottom",
+      borderwidth: 0,
+    };
 
     // A newly opened diagram should begin fitted to all of its data. The
     // backend may provide fixed ranges for its requested context window,
@@ -465,8 +519,12 @@ async function loadChart(ticker, strategyOverride = "") {
       displaylogo: false,
       scrollZoom: true,
     });
+    if (loadId !== chartLoadId) return;
+    const originalDateFormats = Object.fromEntries([...chartAxisKeys]
+      .filter((key) => key.startsWith("xaxis"))
+      .map((key) => [`${key}.tickformat`, figData.layout[key].tickformat ?? null]));
     const autoscaleChartAxes = (extraLayout = {}) => {
-      const update = { ...extraLayout };
+      const update = { ...originalDateFormats, ...extraLayout };
       chartAxisKeys.forEach((key) => {
         update[`${key}.autorange`] = true;
       });
@@ -476,6 +534,7 @@ async function loadChart(ticker, strategyOverride = "") {
     // subplot axes. Start in pan mode so the toolbar does not present a
     // newly fitted diagram as if Zoom were already selected.
     await autoscaleChartAxes({ dragmode: "pan" });
+    await applyChartViewport(chartDiv);
     renderChartEmaLegend(figData, chartDiv);
 
     const toolsActions = document.getElementById("plotly-tools-actions");
@@ -513,10 +572,14 @@ async function loadChart(ticker, strategyOverride = "") {
       }, "zoom");
 
       addBtn("Autoscale", "Autoscale axes", () => {
+        chartViewportDays = null;
+        updateRangeChrome();
         autoscaleChartAxes();
       });
 
       addBtn("Reset", "Reset axes and zoom mode", () => {
+        chartViewportDays = null;
+        updateRangeChrome();
         autoscaleChartAxes({ dragmode: "zoom" });
         setActive("zoom");
       });
@@ -536,15 +599,16 @@ async function loadChart(ticker, strategyOverride = "") {
 
     console.info("loadChart render complete", ticker);
   } catch (err) {
+    if (loadId !== chartLoadId) return;
     console.error("loadChart error:", err);
-    chartDiv.innerHTML = `<div class="p-8 text-center text-red-500">${err.message}</div>`;
+    chartDiv.innerHTML = `<div class="p-8 text-center text-red-500">${escapeHtml(err.message)}</div>`;
   }
 }
 
 function setRange(days) {
-  // The diagram intentionally uses one fixed context window.
-  currentDays = FIXED_CHART_WINDOW_DAYS;
+  if (!RANGE_PRESETS.some((preset) => preset.days === days)) return;
+  chartViewportDays = days;
   updateRangeChrome();
-  if (currentTicker) loadChart(currentTicker);
+  return applyChartViewport(document.getElementById("plotly-chart"));
 }
 

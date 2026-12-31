@@ -46,7 +46,7 @@ function updateTabChrome(tab) {
   } else if (tab === "editor") {
     context.textContent = "DSLX Editor: shape entry and exit rules side by side";
   } else {
-    context.textContent = "Screener: place the event markers, then click Run Screener";
+    context.textContent = "Screener: browse precomputed matches";
   }
 }
 function showTab(tab) {
@@ -73,7 +73,9 @@ function showTab(tab) {
   mountPersistentMarketWorkspace();
   updatePersistentMarketWorkspaceVisibility(tab);
   updateTabChrome(tab);
-  if (tab === 'playbook') {
+  if (tab === 'screener') {
+    void loadProspectGrid();
+  } else if (tab === 'playbook') {
     loadPlaybook().catch((err) => {
       console.warn("Playbook failed to load", err);
     });

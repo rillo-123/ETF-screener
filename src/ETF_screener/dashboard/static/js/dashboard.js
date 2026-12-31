@@ -44,6 +44,15 @@ document.addEventListener('DOMContentLoaded', async function() {
   applyDefaultDashboardTab();
 });
 applyDefaultDashboardTab();
+if (document.getElementById("prospect-grid-rows")?.dataset.prospectGrid) {
+  const refreshVisibleProspectGrid = () => {
+    if (!document.hidden && !document.getElementById("tab-screener").classList.contains("hidden")) {
+      void loadProspectGrid();
+    }
+  };
+  window.setInterval(refreshVisibleProspectGrid, 15000);
+  document.addEventListener("visibilitychange", refreshVisibleProspectGrid);
+}
 document
   .getElementById("ticker-select")
   .addEventListener("change", (e) => {

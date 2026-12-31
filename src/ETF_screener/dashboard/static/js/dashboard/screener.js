@@ -59,15 +59,15 @@ function syncScreenerRunButtonState(running = false) {
   const runBtn = document.getElementById("run-btn");
   const stopBtn = document.getElementById("stop-run-btn");
   const refreshingMarketData = Boolean(marketDataBackgroundRefreshPromise);
-  if (!runBtn) {
-    return;
-  }
-  runBtn.dataset.running = running ? "1" : "0";
   if (stopBtn) {
     stopBtn.classList.toggle("hidden", !running && !refreshingMarketData);
     stopBtn.disabled = !running && !refreshingMarketData;
     stopBtn.textContent = running ? "Stop Run" : "Stop Data Update";
   }
+  if (!runBtn) {
+    return;
+  }
+  runBtn.dataset.running = running ? "1" : "0";
   if (running) {
     runBtn.innerHTML = `
         <svg class="w-3.5 h-3.5 mr-1 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -287,6 +287,139 @@ function resetScanUI() {
   scanRunId = null;
   syncScreenerRunButtonState(false);
   updateScanActionButtonsState();
+}
+
+function parseProspectExport(csv) {
+  const rows = [];
+  let row = [];
+  for (const [, field, separator] of csv.matchAll(/("(?:[^"]|"")*"|[^",\r\n]*)(,|\r\n|[\r\n]|$)/g)) {
+    row.push(field.startsWith('"') ? field.slice(1, -1).replaceAll('""', '"') : field);
+    if (separator !== ",") {
+      if (row.some(Boolean)) rows.push(row);
+      row = [];
+    }
+  }
+  const columns = rows.shift() || [];
+  const ticker = columns.indexOf("ticker");
+  const name = columns.indexOf("name");
+  const market = columns.indexOf("scan_scope");
+  const session = columns.indexOf("required_market_date");
+  return rows.filter((entry) => entry[ticker] && entry[market]).map((entry) => ({
+    ticker: entry[ticker], name: entry[name], market: entry[market], session: entry[session],
+  }));
+}
+
+let loadedProspectCatalogue = "";
+
+async function loadProspectGrid() {
+  const body = document.getElementById("prospect-grid-rows");
+  if (!body?.dataset.prospectGrid || body.dataset.prospectGrid === "loading") return;
+  body.dataset.prospectGrid = "loading";
+  const status = document.getElementById("prospect-grid-status");
+  const results = document.getElementById("prospect-grid-results");
+  const selection = document.getElementById("prospect-grid-selection");
+  const tickers = document.getElementById("prospect-grid-tickers");
+  const markets = [...body.closest("table").querySelectorAll("[data-market]")];
+  let selectedCard;
+
+  try {
+    const catalogue = await fetch("/api/dslx-strategies", { cache: "no-store" });
+    if (!catalogue.ok) throw new Error("Could not load DSLX files");
+    const strategies = await catalogue.json();
+    const catalogueKey = JSON.stringify(strategies);
+    if (catalogueKey === loadedProspectCatalogue) return;
+
+    const exports = await Promise.allSettled(strategies.map(async (strategy) => {
+      const query = new URLSearchParams({ strategy });
+      const response = await fetch(`/prospects/all-markets.csv?${query}`, { cache: "no-store" });
+      if (response.status === 404) return [];
+      if (!response.ok) throw new Error(`Could not load ${strategy}`);
+      return parseProspectExport(await response.text());
+    }));
+    const previousSelection = body.querySelector('[aria-pressed="true"]');
+    let restoreSelection;
+    let hasMatches = false;
+    const rows = strategies.map((strategy, index) => {
+      const row = document.createElement("tr");
+      const label = document.createElement("th");
+      label.scope = "row";
+      label.className = "sticky left-0 z-10 bg-white px-4 py-2 text-left font-mono text-xs font-semibold text-slate-800";
+      label.textContent = `${strategy}.dslx`;
+      row.append(label);
+      markets.forEach((market) => {
+        const cell = document.createElement("td");
+        cell.className = "min-w-[7rem] p-1.5 text-center";
+        const matches = exports[index].value?.filter((entry) => entry.market === market.dataset.market);
+        if (matches?.length) {
+          hasMatches = true;
+          const marketName = market.textContent.trim();
+          const matchLabel = `${matches.length} ${matches.length === 1 ? "ticker" : "tickers"}`;
+          const card = document.createElement("button");
+          card.type = "button";
+          card.dataset.strategy = strategy;
+          card.dataset.market = market.dataset.market;
+          card.className = "w-full rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1.5 font-bold text-emerald-900 hover:bg-emerald-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-700 aria-pressed:border-emerald-600 aria-pressed:bg-emerald-200";
+          card.setAttribute("aria-label", `${strategy}.dslx · ${marketName} · ${matchLabel}`);
+          card.setAttribute("aria-controls", results.id);
+          card.setAttribute("aria-pressed", "false");
+          card.textContent = matchLabel;
+          if (matches[0].session) {
+            const date = document.createElement("time");
+            date.dateTime = matches[0].session;
+            date.textContent = matches[0].session;
+            date.className = "block whitespace-nowrap text-xs font-normal";
+            card.append(date);
+          }
+          const selectCard = () => {
+            selectedCard?.setAttribute("aria-pressed", "false");
+            card.setAttribute("aria-pressed", "true");
+            selectedCard = card;
+            results.hidden = false;
+            selection.textContent = `${strategy}.dslx · ${marketName} · ${matchLabel}`;
+            tickers.replaceChildren(...matches.map(({ ticker, name }) => {
+              const item = document.createElement("li");
+              const link = document.createElement("a");
+              link.href = "#chart-card";
+              link.className = "font-semibold text-indigo-700 underline underline-offset-2 hover:text-indigo-950";
+              link.textContent = ticker;
+              link.addEventListener("click", () => { void loadChart(ticker, "", { dslxStrategy: strategy }); });
+              item.append(link);
+              if (name && name !== ticker) item.append(` · ${name}`);
+              return item;
+            }));
+          };
+          if (previousSelection?.dataset.strategy === strategy && previousSelection.dataset.market === market.dataset.market) {
+            restoreSelection = selectCard;
+          }
+          card.addEventListener("click", () => {
+            selectCard();
+            results.scrollIntoView({ block: "nearest" });
+          });
+          cell.append(card);
+        }
+        row.append(cell);
+      });
+      return row;
+    });
+    results.hidden = true;
+    body.replaceChildren(...rows);
+    if (restoreSelection) {
+      restoreSelection();
+    } else {
+      selection.textContent = "";
+      tickers.replaceChildren();
+    }
+    const incomplete = exports.some((result) => result.status === "rejected");
+    status.textContent = incomplete ? "Some published results could not be loaded."
+      : hasMatches ? "Select a card to see its tickers." : "No published matches to show.";
+    loadedProspectCatalogue = incomplete ? "" : catalogueKey;
+  } catch (error) {
+    status.textContent = "Published matches could not be loaded.";
+    loadedProspectCatalogue = "";
+    console.warn("Could not load the DSLX results grid", error);
+  } finally {
+    body.dataset.prospectGrid = "ready";
+  }
 }
 
 async function loadContinuousMatches() {
@@ -575,9 +708,9 @@ async function runScreen(customDsl = null) {
         throw new Error("Expected matches to be an array, got " + typeof matches);
       }
 
-      list.innerHTML = "";
-      document.getElementById("match-count").textContent = matches.length;
-      console.log("List cleared, match count updated to:", matches.length);
+      if (list) list.innerHTML = "";
+      const countNode = document.getElementById("match-count");
+      if (countNode) countNode.textContent = matches.length;
       setLastScreenMatches(matches, {
         strategy_name: rawData.strategy_name || currentStrategy || (customDsl ? "Editor Draft" : "Custom Controls"),
         preset_name: rawData.preset_name || activePresetName,
@@ -625,6 +758,8 @@ async function runScreen(customDsl = null) {
       } else {
         errorSection.classList.add("hidden");
       }
+
+      if (!list) return;
 
       if (matches.length === 0) {
         list.innerHTML =

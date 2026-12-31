@@ -3691,7 +3691,39 @@ def test_dashboard_js_modify_strategy_bumps_existing_version():
     assert result.returncode == 0, result.stderr or result.stdout
 
 
-def test_dashboard_js_persists_chart_range():
+def test_dashboard_js_adds_dslx_volume_averages_to_encoded_volume_trace():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required for dashboard JavaScript smoke tests")
+
+    script = textwrap.dedent(f"""
+        const assert = require("node:assert/strict");
+        const fs = require("node:fs");
+        const vm = require("node:vm");
+        vm.runInThisContext(fs.readFileSync({json.dumps(str(JAVASCRIPT_DIR / 'dashboard/charts.js'))}, "utf8"));
+
+        const buffer = Buffer.alloc(12);
+        [3, 5, 9].forEach((value, index) => buffer.writeInt32LE(value, index * 4));
+        const volume = {{
+          type: "bar", name: "Volume", x: [1, 2, 3], xaxis: "x3", yaxis: "y3",
+          y: {{ dtype: "i4", bdata: buffer.toString("base64") }},
+        }};
+        const figure = {{ data: [volume] }};
+        addDslxVolumeOverlays(figure, 'volume_ema(2) + ema("volume", 2) + sma("volume", 2) + sma("close", 2)');
+        assert.deepEqual(figure.data.map((trace) => trace.name), ["Volume", "Volume EMA 2", "Volume SMA 2"]);
+        for (const trace of figure.data.slice(1)) {{
+          assert.equal(trace.xaxis, "x3");
+          assert.equal(trace.yaxis, "y3");
+        }}
+        assert.equal(figure.data[1].y[0], null);
+        assert.ok(Math.abs(figure.data[1].y[1] - 13 / 3) < 1e-10);
+        assert.deepEqual(figure.data[2].y, [null, 4, 7]);
+        """)
+    result = subprocess.run([node, "-e", script], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_dashboard_js_applies_chart_range_to_all_date_axes():
     node = shutil.which("node")
     if not node:
         pytest.skip("Node is required for dashboard JavaScript smoke tests")
@@ -3750,12 +3782,10 @@ def test_dashboard_js_persists_chart_range():
         getElement("chart-range-label");
         getElement("range-btn-1m");
         getElement("range-btn-3m");
-        getElement("range-btn-6m");
-        getElement("range-btn-1y");
-        getElement("range-btn-2y");
-        getElement("range-btn-3y");
+        getElement("range-btn-1w");
+        getElement("range-btn-1d");
 
-        const storage = new Map([["etf-discovery:last-chart-range-days", "126"]]);
+        const storage = new Map();
 
         global.window = global;
         global.window.addEventListener = () => {{}};
@@ -3783,7 +3813,8 @@ def test_dashboard_js_persists_chart_range():
         global.setInterval = () => 1;
         global.clearInterval = () => {{}};
         global.alert = () => {{}};
-        global.Plotly = {{ purge: () => {{}}, relayout: () => {{}}, downloadImage: () => {{}} }};
+        const relayouts = [];
+        global.Plotly = {{ purge: () => {{}}, relayout: (chart, update) => relayouts.push(update), downloadImage: () => {{}} }};
 
         const vm = require("vm");
         for (const scriptPath of {DASHBOARD_SCRIPT_PATHS}) {{
@@ -3800,9 +3831,26 @@ def test_dashboard_js_persists_chart_range():
             throw new Error("Dashboard did not use the fixed chart range");
           }}
 
-          window.setRange(63);
-          if (document.getElementById("chart-range-label").textContent !== "90D chart") {{
-            throw new Error("Dashboard allowed the chart range to change");
+          const chart = getElement("plotly-chart");
+          chart.data = [{{ type: "candlestick", x: ["2026-12-24", "2026-12-28T00:00:00.000000000"] }}];
+          chart.layout = {{ xaxis: {{}}, xaxis2: {{}}, yaxis: {{}} }};
+          for (const [days, label] of [[90, "3M"], [30, "1M"], [7, "1W"], [1, "1D"]]) {{
+            window.setRange(days);
+            const update = relayouts.at(-1);
+            const [start, end] = update["xaxis.range"];
+            if (end !== "2026-12-28T12:00:00.000Z" || Date.parse(end) - Date.parse(start) !== days * 86400000) {{
+              throw new Error("Unexpected date window for " + label);
+            }}
+            if (JSON.stringify(update["xaxis2.range"]) !== JSON.stringify([start, end])) {{
+              throw new Error("The subplot did not receive the same date window");
+            }}
+            if (getElement("chart-range-label").textContent !== label + " chart"
+                || getElement("range-btn-" + label.toLowerCase())["aria-pressed"] !== "true") {{
+              throw new Error("Selected range was not reflected in the controls");
+            }}
+          }}
+          if (getElement("range-btn-1w")["aria-pressed"] !== "false") {{
+            throw new Error("Previously selected range was not cleared");
           }}
         }})().catch((err) => {{
           console.error(err);

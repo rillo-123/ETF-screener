@@ -182,9 +182,12 @@ def test_tab_bar_visible():
     assert 'id="global-workspace"' in html
     assert 'id="screen-dsl-editor"' in html
     assert 'id="dslx-strategy-list"' in html
-    assert 'id="screen-dslx-file-select"' in html
-    assert 'id="screen-dslx-reload-btn"' in html
-    assert 'id="screen-dslx-script-status"' in html
+    assert 'id="prospect-grid-rows"' in html
+    assert 'id="prospect-grid-tickers"' in html
+    assert 'id="chart-card"' in html
+    assert 'id="legacy-dsl-screener"' not in html
+    assert 'id="screen-dslx-file-select"' not in html
+    assert 'id="load-continuous-matches-btn"' not in html
     assert 'id="stop-run-btn"' in html
     assert "runEditorScreen" in dashboard_source
     assert "openEditorBacktest" in dashboard_source
@@ -202,20 +205,8 @@ def test_tab_bar_visible():
     assert 'fetch("/api/jobs/screen/cancel"' in dashboard_source
     assert 'fetch("/api/jobs/market-refresh/cancel"' in dashboard_source
     assert 'id="tab-query"' not in html
-    assert 'id="screen-preset-select"' in html
+    assert 'id="screen-preset-select"' not in html
     assert 'id="screen-dsl-validation"' in html
-    assert 'id="screen-preset-name"' in html
-    assert 'id="screen-save-preset-btn"' in html
-    assert 'id="screen-volume-min"' in html
-    assert 'id="screen-volume-max"' in html
-    assert 'id="screen-rsi-cross-value"' in html
-    assert 'id="screen-rsi-cross-mode"' in html
-    assert 'id="screen-stoch-cross-value"' in html
-    assert 'id="screen-stoch-cross-mode"' in html
-    assert 'id="screen-macd-cross-mode"' in html
-    assert 'id="screen-macd-cross-age"' in html
-    assert 'id="screen-rsi-cross-age"' in html
-    assert 'id="screen-stoch-cross-age"' in html
     assert 'id="bt-mode-swarm"' in html
     assert 'id="swarm-panel"' in html
     assert ">Swarm Lab<" not in html
@@ -238,7 +229,9 @@ def test_tab_bar_visible():
     assert 'id="tab-swarm-lab"' not in html
     assert 'id="swarm-canvas"' not in html
     assert 'id="swarm-lab-canvas"' not in html
-    assert 'id="export-matches-btn"' in html
+    assert 'id="export-matches-btn"' not in html
+    assert 'id="screener-results-panel"' not in html
+    assert 'id="ticker-list"' not in html
     assert "/api/swarm-history" not in dashboard_source
     assert "/api/market-status?" in dashboard_source
     assert 'statusParams.set("stale_after_days", "0")' in dashboard_source
