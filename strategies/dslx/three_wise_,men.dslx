@@ -1,0 +1,84 @@
+universe liquid_selected {
+universe liquid_selected {
+  from universe.selected
+  require liquidity {
+    avg_turnover(20) >= 1_000_000
+    median_turnover(20) >= 500_000
+    active_sessions(20) >= 20
+  }
+}
+
+strategy ha_breakout {
+  source universe.liquid_selected
+  candles timeframe "1d" as heikin_ashi
+  scan latest
+
+  candle first {
+
+    when =>
+      open > ema("low", 20)
+      && open < ema("high", 20)
+      && close > ema("high", 20)
+      && is_green
+      && rsi(14) > 50
+      && ema("close", 200).slope > 0
+      && rsi(14).slope > 0
+      && atr(14) / close >= 0.01
+      && volume > volume_ema(20) * 1.5
+  
+
+  }
+
+  candle second {
+
+    when =>
+      open > ema("low", 20)
+      && open < ema("high", 20)
+      && close > ema("high", 20)
+      && is_green
+      && rsi(14) > 50
+      && ema("close", 200).slope > 0
+      && rsi(14).slope > 0
+      && atr(14) / close >= 0.01
+      && volume > volume_ema(20) * 1.5
+  
+
+  }
+
+  candle third {
+
+    when =>
+      open > ema("low", 20)
+      && open < ema("high", 20)
+      && close > ema("high", 20)
+      && is_green
+      && rsi(14) > 50
+      && ema("close", 200).slope > 0
+      && rsi(14).slope > 0
+      && atr(14) / close >= 0.01
+      && volume > volume_ema(20) * 1.5
+  
+
+  }
+
+  candle breakout {
+    when =>
+      open > ema("low", 20)
+      && open < ema("high", 20)
+      && close > ema("high", 20)
+      && is_green
+      && rsi(14) > 50
+      && ema("close", 200).slope > 0
+      && rsi(14).slope > 0
+      && atr(14) / close >= 0.01
+      && volume > volume_ema(20) * 1.5
+  }
+
+  candle breakdown { when => close < ema("low", 20) }
+
+  entrystruct { breakout at breakout.close }
+  exitstruct { breakdown }
+}
+
+let matches = ha_breakout.run()
+matches.show()
